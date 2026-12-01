@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "name": "Accessibility check on UI save",
+  "description": "When the stylesheet or a UI file is saved, asks Kiro to check text contrast and prefers-reduced-motion handling against the design-system steering rules.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "src/style.css",
+      "src/main.js",
+      "src/views/**/*.js",
+      "index.html"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "A UI file was just saved. Review the changed file against .kiro/steering/design-system.md and report problems with exact selectors or lines:\n1. Contrast: every text/background color pair must reach at least 4.5:1 (WCAG AA for normal text). List any pair that falls short with its computed ratio and a suggested replacement color from the palette.\n2. Reduced motion: every animation, transition, shake, flicker or auto-scroll must be disabled or reduced inside a `@media (prefers-reduced-motion: reduce)` block and when Gentle Mode is on. Flag any new motion that lacks this.\n3. Flashing: nothing may flash more than 3 times per second.\nOnly propose fixes; do not change unrelated code. If everything passes, say so in one line."
+  },
+  "workspaceFolderName": "kiroween",
+  "shortName": "accessibility-check-on-ui-save"
+}

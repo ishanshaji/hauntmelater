@@ -1,0 +1,229 @@
+// Workspace ("Grimoire") view (Requirement 13). Returns HTML strings; main.js owns state and events.
+// Block and page logic comes from the pure module src/pages.js.
+//
+// Block markup contract used by main.js:
+//   .pg-block[data-block-id]          one row per Block
+//   .pg-text[data-block][contenteditable]  editable text (heading1, heading2, text, todo)
+//   .pg-solid[data-block][tabindex=0] focusable non-text block (divider, ghost)
+//   input.pg-check[data-block]        todo checkbox
+//   [data-action=pg-move|pg-del-block|pg-summon] block controls (pg-summon on todo blocks only)
+
+import { PAGE_ICONS, breadcrumb, canMovePage, ghostBlockState } from '../pages.js';
+import { TYPES } from '../logic.js';
+import { ghostPortrait } from '../ghosts.js';
+
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+export const TITLE_MAX = 120;
+
+const ICON_NAMES = {
+  '👻': 'Ghost', '🎃': 'Pumpkin', '🕸️': 'Cobweb', '🦇': 'Bat',
+  '💀': 'Skull', '🕯️': 'Candle', '⚰️': 'Coffin', '🔮': 'Crystal ball',
+};
+const iconName = (icon) => ICON_NAMES[icon] ?? 'Icon';
+
+const KIND_LABELS = {
+  heading1: 'Heading 1', heading2: 'Heading 2', text: 'Text', todo: 'To-do', divider: 'Divider', ghost: 'Ghost',
+};
+
+const edited = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const newestFirst = (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** Children of `id`, newest first. */
+const childrenOf = (pages, id) => pages.filter((p) => p.parentId === id).sort(newestFirst);
+
+/**
+ * Pages shown at the top of the tree (14.2): no parent, newest first. A page whose parent is
+ * missing from stored data also shows here, so it never becomes unreachable.
+ */
+function rootPages(pages) {
+  const ids = new Set(pages.map((p) => p.id));
+  return pages.filter((p) => p.parentId == null || !ids.has(p.parentId)).sort(newestFirst);
+}
+
+/** One tree row plus, when expanded, its children. `seen` stops a cycle in stored data from looping. */
+function treeItem(pages, p, expanded, seen) {
+  seen.add(p.id);
+  const kids = childrenOf(pages, p.id).filter((c) => !seen.has(c.id));
+  const count = p.blocks?.length ?? 0;
+  const when = new Date(p.updatedAt);
+  const id = esc(p.id);
+  const open = kids.length > 0 && expanded.has(p.id);
+  const toggle = kids.length
+    ? `<button type="button" class="pg-toggle" data-action="pg-toggle" data-page="${id}" aria-expanded="${open}"
+        aria-controls="pg-sub-${id}" aria-label="${open ? 'Hide' : 'Show'} ${plural(kids.length, 'sub-page', 'sub-pages')} of ${esc(p.title)}"><span aria-hidden="true">▸</span></button>`
+    : '<span class="pg-toggle-space" aria-hidden="true"></span>';
+  const sub = open
+    ? `<ul class="pg-list pg-sublist" id="pg-sub-${id}">${kids.map((c) => treeItem(pages, c, expanded, seen)).join('')}</ul>`
+    : '';
+  return `<li><div class="pg-row">${toggle}<button type="button" class="pg-item" data-action="pg-open" data-page="${id}">
+      <span class="pg-item-icon" aria-hidden="true">${esc(p.icon)}</span>
+      <span class="pg-item-copy"><strong>${esc(p.title)}</strong>
+        <span class="meta">${Number.isFinite(when.getTime()) ? `Edited ${esc(edited.format(when))} · ` : ''}${plural(count, 'block', 'blocks')}${kids.length ? ` · ${plural(kids.length, 'sub-page', 'sub-pages')}` : ''}</span></span>
+      <span class="gallery-arrow" aria-hidden="true">→</span></button></div>${sub}</li>`;
+}
+
+function pagesList(pages, expanded) {
+  const list = rootPages(pages);
+  const seen = new Set();
+  const items = list.map((p) => treeItem(pages, p, expanded, seen)).join('');
+  return `<div class="pages">
+    <div class="pg-header">
+      <div><h1 id="view-title" tabindex="-1">Grimoire</h1>
+        <p class="dim">Notes and checklists that live beside your ghosts.</p></div>
+      <button type="button" class="btn primary" data-action="pg-new"><span class="plus" aria-hidden="true">+</span> New page</button>
+    </div>
+    ${list.length
+      ? `<ul class="pg-list pg-tree" aria-label="Pages, most recently edited first">${items}</ul>`
+      : '<p class="empty">The grimoire is blank. Start a page and the ghosts will keep it.</p>'}
+  </div>`;
+}
+
+/** Breadcrumb from the top-level page down to the open page (14.3). */
+function crumbs(pages, page) {
+  const trail = breadcrumb(pages, page.id);
+  const items = trail.map((p, i) => (i === trail.length - 1
+    ? `<li><span aria-current="page">${esc(p.icon)} ${esc(p.title)}</span></li>`
+    : `<li><button type="button" class="pg-crumb" data-action="pg-open" data-page="${esc(p.id)}">${esc(p.icon)} ${esc(p.title)}</button></li>`)).join('');
+  return `<nav class="pg-crumbs" aria-label="Breadcrumb"><ol>
+    <li><button type="button" class="pg-crumb" data-action="pg-back">Grimoire</button></li>${items}</ol></nav>`;
+}
+
+/** Move under select (14.4): only parents accepted by canMovePage, plus Top level. */
+function moveControl(pages, page) {
+  const path = (p) => breadcrumb(pages, p.id).map((q) => q.title).join(' / ');
+  const options = pages
+    .filter((p) => p.id !== page.id && canMovePage(pages, page.id, p.id))
+    .map((p) => ({ id: p.id, label: path(p) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const current = page.parentId ?? '';
+  return `<label class="pg-parent-label"><span class="meta">Move under</span>
+    <select id="pg-parent" class="pg-parent" data-page="${esc(page.id)}">
+      <option value="" ${current === '' ? 'selected' : ''}>Top level</option>
+      ${options.map((o) => `<option value="${esc(o.id)}" ${o.id === current ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+    </select></label>`;
+}
+
+/** Links to child pages and the Add sub-page button (14.1). */
+function subPages(pages, page) {
+  const kids = childrenOf(pages, page.id);
+  return `<section class="pg-subpages" aria-labelledby="pg-sub-title">
+    <h2 id="pg-sub-title" class="pg-sub-title">Sub-pages</h2>
+    ${kids.length
+      ? `<ul class="pg-sub-links">${kids.map((c) => `<li><button type="button" class="pg-sub-link" data-action="pg-open" data-page="${esc(c.id)}">
+          <span aria-hidden="true">${esc(c.icon)}</span> ${esc(c.title)}</button></li>`).join('')}</ul>`
+      : '<p class="meta">No pages hide in here yet.</p>'}
+    <button type="button" class="btn small ghosty" data-action="pg-new-sub"><span class="plus" aria-hidden="true">+</span> Add sub-page</button>
+  </section>`;
+}
+
+function blockControls(b) {
+  const label = KIND_LABELS[b.kind] ?? 'Block';
+  const id = esc(b.id);
+  // Summon as ghost (23.2) is offered on to-do blocks only.
+  const summon = b.kind === 'todo'
+    ? `<button type="button" class="pg-tool pg-summon" data-action="pg-summon" data-block="${id}" aria-label="Summon as ghost${b.text ? `: ${esc(b.text)}` : ''}" title="Summon as ghost"><span aria-hidden="true">👻</span></button>`
+    : '';
+  return `<div class="pg-tools">${summon}
+    <button type="button" class="pg-tool" data-action="pg-move" data-dir="up" data-block="${id}" aria-label="Move ${label} block up" title="Move up (Alt+↑)">↑</button>
+    <button type="button" class="pg-tool" data-action="pg-move" data-dir="down" data-block="${id}" aria-label="Move ${label} block down" title="Move down (Alt+↓)">↓</button>
+    <button type="button" class="pg-tool" data-action="pg-del-block" data-block="${id}" aria-label="Delete ${label} block" title="Delete block">×</button>
+  </div>`;
+}
+
+/**
+ * A Ghost_Block (23.3–23.5): the linked reminder's ghost, countdown and Haunt_Level; a checked
+ * "Banished" row once it is Exorcised; plain text when the reminder no longer exists.
+ * The countdown carries data-due so the app tick keeps it current without a re-render.
+ */
+function ghostBlock(b, reminders, now) {
+  const id = esc(b.id);
+  const s = ghostBlockState(b, reminders, now);
+  if (s.kind === 'gone') {
+    return `<div class="pg-solid pg-ghost is-gone" tabindex="0" data-block="${id}" role="group" aria-label="Ghost block">
+      ${b.text ? `<span class="pg-ghost-old">${esc(b.text)}</span> ` : ''}<span class="pg-ghost-gone">${esc(s.text)}</span></div>`;
+  }
+  const r = s.reminder;
+  const title = esc(r.title);
+  if (s.kind === 'banished') {
+    return `<div class="pg-solid pg-ghost is-banished" tabindex="0" data-block="${id}" role="group" aria-label="Ghost block: ${title}, Banished">
+      <span class="pg-ghost-tick" aria-hidden="true">✓</span>
+      <span class="pg-ghost-copy"><strong class="pg-ghost-title">${title}</strong>
+        <span class="pg-ghost-status">Banished</span></span></div>`;
+  }
+  const ghost = TYPES[r.type]?.ghost ?? 'Ghost';
+  const art = Object.hasOwn(TYPES, r.type) ? ghostPortrait(r.type) : '';
+  return `<div class="pg-solid pg-ghost level-${s.level}" tabindex="0" data-block="${id}" role="group"
+      aria-label="Ghost block: ${title}, ${esc(s.label)}">
+    <span class="portrait-frame pg-ghost-art">${art}</span>
+    <span class="pg-ghost-copy"><strong class="pg-ghost-title">${title}</strong>
+      <span class="meta">${esc(ghost)}</span>
+      <span class="pg-ghost-due"><span class="countdown" data-due="${esc(r.dueAt)}">${esc(s.countdown)}</span>
+        <span class="stage stage-${s.level}">${esc(s.label)}</span></span></span></div>`;
+}
+
+function blockBody(b, only, reminders, now) {
+  const id = esc(b.id);
+  if (b.kind === 'divider') {
+    return `<div class="pg-solid pg-divider" tabindex="0" data-block="${id}" role="group" aria-label="Divider block"><hr></div>`;
+  }
+  if (b.kind === 'ghost') return ghostBlock(b, reminders, now);
+  const kind = KIND_LABELS[b.kind] ? b.kind : 'text';
+  const placeholder = kind === 'text' ? 'Write, or start with # ## [] ---' : KIND_LABELS[kind];
+  const check = kind === 'todo'
+    ? `<input type="checkbox" class="pg-check" data-block="${id}" ${b.checked ? 'checked' : ''} aria-label="Done">`
+    : '';
+  return `${check}<div class="pg-text" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="false"
+    aria-label="${KIND_LABELS[kind]} block" data-block="${id}" data-placeholder="${esc(placeholder)}"
+    ${only ? 'data-only="1"' : ''}>${esc(b.text ?? '')}</div>`;
+}
+
+function pageEditor(pages, page, reminders, now) {
+  const blocks = page.blocks ?? [];
+  const only = blocks.length === 1;
+  return `<div class="pages pg-editor" data-page="${esc(page.id)}">
+    <div class="pg-bar">
+      <button type="button" class="btn small ghosty" data-action="pg-back"><span aria-hidden="true">←</span> All pages</button>
+      <span class="pg-status meta" id="pg-status"></span>
+      <button type="button" class="btn small danger" data-action="pg-delete">Delete page</button>
+    </div>
+    ${crumbs(pages, page)}
+    <div class="pg-move">${moveControl(pages, page)}<span class="err" id="pg-move-error" hidden></span></div>
+    <h1 id="view-title" tabindex="-1" class="sr-only">Grimoire page</h1>
+    <div class="pg-head">
+      <span class="pg-icon-current" aria-hidden="true">${esc(page.icon)}</span>
+      <label class="pg-title-label"><span class="sr-only">Page title</span>
+        <input class="pg-title" id="pg-title" maxlength="${TITLE_MAX}" required autocomplete="off"
+          value="${esc(page.title)}" aria-describedby="pg-title-error">
+      </label>
+    </div>
+    <p class="err" id="pg-title-error" hidden>Give this page a name (1–${TITLE_MAX} characters).</p>
+    <fieldset class="pg-icons"><legend class="sr-only">Page icon</legend>
+      ${PAGE_ICONS.map((icon) => `<label class="pg-icon"><input type="radio" name="pg-icon" value="${esc(icon)}"
+        ${page.icon === icon ? 'checked' : ''}><span aria-hidden="true">${esc(icon)}</span><span class="sr-only">${iconName(icon)}</span></label>`).join('')}
+    </fieldset>
+    <div class="pg-blocks" aria-label="Page blocks" role="group">
+      ${blocks.map((b) => `<div class="pg-block kind-${esc(b.kind)}${b.checked ? ' is-checked' : ''}" data-block-id="${esc(b.id)}">
+        <div class="pg-body">${blockBody(b, only, reminders, now)}</div>${blockControls(b)}</div>`).join('')}
+    </div>
+    <button type="button" class="btn small ghosty pg-add" data-action="pg-add-block"><span class="plus" aria-hidden="true">+</span> Add block</button>
+    <p class="pg-hint meta">Enter adds a block, Backspace on an empty block removes it, Alt+↑/↓ moves it.</p>
+    ${subPages(pages, page)}
+  </div>`;
+}
+
+/**
+ * @param {object} o
+ * @param {object[]} o.pages all pages
+ * @param {string|null} o.openPageId page being edited, or null for the page tree
+ * @param {Set<string>} [o.expanded] ids of tree pages whose sub-pages are shown
+ * @param {object[]} [o.reminders] all reminders, for Ghost_Blocks (23.3)
+ * @param {number} [o.now] current app time in ms, for Ghost_Block countdowns
+ */
+export function pagesView({ pages, openPageId, expanded = new Set(), reminders = [], now = 0 }) {
+  const page = openPageId ? pages.find((p) => p.id === openPageId) : null;
+  return page ? pageEditor(pages, page, reminders, now) : pagesList(pages, expanded);
+}

@@ -1,0 +1,16 @@
+{
+  "enabled": true,
+  "name": "Update README feature list",
+  "description": "When a spec requirements.md is saved, asks Kiro to bring the README feature list in line with the requirements.",
+  "version": "1",
+  "when": {
+    "type": "fileEdited",
+    "patterns": [
+      "**/requirements.md"
+    ]
+  },
+  "then": {
+    "type": "askAgent",
+    "prompt": "A requirements.md file was just saved. Compare its requirements with the feature list in README.md at the repository root. Update only the README feature list section so it matches: add features that are implemented, mark planned (P1/P2, not yet built) features as planned, and remove features that were dropped. Keep the existing tone (spooky, never cruel) and the MVP F1-F8 baseline. Do not edit other README sections or the requirements file. If README.md does not exist yet, say so and make no changes."
+  }
+}

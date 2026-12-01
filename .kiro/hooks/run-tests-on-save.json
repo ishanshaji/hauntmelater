@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Run tests on save",
+      "trigger": "PostFileSave",
+      "action": {
+        "type": "command",
+        "command": "npm test"
+      },
+      "description": "Runs the Vitest suite (npm test) whenever a file in src/ or tests/ is saved, so regressions in the pure logic and property tests show up right away.",
+      "matcher": "(src/.*[^/]*$|tests/.*[^/]*$)",
+      "enabled": true
+    }
+  ]
+}
