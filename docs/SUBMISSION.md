@@ -1,12 +1,12 @@
 # Haunt Me Later: Kiroween 2026 submission kit
 
-Everything needed for the Devpost form, in one place. Copy the sections into Devpost, fill in every `[CONFIRM]` line and every `[LINK]` placeholder, then work through the checklist at the end.
+Everything needed for the Devpost form, in one place. Copy the sections into Devpost, fill in every `[CONFIRM]` line, then work through the checklist at the end.
 
 - **Category:** Costume Contest
 - **Deadline:** December 4, 2026, 2:00 pm PT (no extensions, no late entries)
-- **Live app:** `[LINK: Netlify URL]`
-- **Code:** `[LINK: public GitHub repo URL]`
-- **Video:** `[LINK: public YouTube URL]`
+- **Live app:** https://hauntmelater.vercel.app
+- **Code:** https://github.com/ishanshaji/hauntmelater
+- **Video:** https://youtu.be/Hcgme7OcuCc
 
 ---
 
@@ -169,7 +169,7 @@ All 20 properties are implemented. In total `npm test` runs 236 tests in 15 file
 
 ## 3. Demo video script (2:57)
 
-Record on the live Netlify URL. Show a phone-width window (or a real phone) for the navigation shot and a desktop window for everything else. Before recording:
+Record on the live URL. Show a phone-width window (or a real phone) for the navigation shot and a desktop window for everything else. Before recording:
 
 - Turn **Sound effects** and **Haunted music** on, set **Master volume** to 70–80, allow notifications, and tap once to unlock audio.
 - Turn on **Ritual mode** and set **Ritual game** to **Typing exorcism**.
@@ -206,12 +206,12 @@ Status was checked against the repository when this file was written. Only items
 | Item | Status | Evidence / what is left |
 |---|---|---|
 | Kiro credits requested (by Dec 1, noon PT) | ⬜ Not done | Can't be verified from the repo. Tick it if you already requested them. |
-| Public GitHub repo with an **MIT LICENSE** that shows in the About section | ⬜ Not done | The MIT `LICENSE` file exists at the repo root, but the folder is not a git repository yet and has no GitHub remote. |
+| Public GitHub repo with an **MIT LICENSE** that shows in the About section | ✅ Done | https://github.com/ishanshaji/hauntmelater is public and GitHub detects the MIT license. |
 | `/.kiro` folder at the repo root with specs, steering and hooks, **not** in `.gitignore` | ✅ Done | `.kiro/specs/haunt-me-later-refinement/`, `.kiro/steering/` (3 files), `.kiro/hooks/` (3 hooks, each as `.json` and `.kiro.hook`). `.gitignore` lists only `node_modules` and `dist`. |
 | All P0, P1 and P2 features built | ✅ Done | P1 features (Board, Typing exorcism, ambience, grouped home list, quick summoning, recurrence, backup, calendar export, nested pages) and P2 features (Memory match, Haunted Arcade in Settings, Ghost_Blocks) are in the README and section 1. |
 | `npm test` passes | ✅ Done | 236 tests in 15 files, exit code 0, at the time of this update. Run it again before submitting. |
-| Live Netlify URL that works on desktop and phone | ⬜ Not done | `netlify.toml` is ready (`npm run build`, publish `dist`). Deploying and testing on a phone are still to do. |
-| Demo video under 3 minutes, **public on YouTube**, no copyrighted music | ⬜ Not done | The 2:57 script in section 3 covers every P0 and P1 feature, plus a short Ghost_Block and Arcade shot, and uses only the CC0 sounds listed in `CREDITS.md`. Recording and upload are still to do. |
+| Live URL that works on desktop and phone | ✅ Done | Deployed on Vercel at https://hauntmelater.vercel.app. Tested at phone width: onboarding, Summon, every view and the service worker work with no console errors. Try it on a real phone too. |
+| Demo video under 3 minutes, **public on YouTube**, no copyrighted music | ✅ Done | https://youtu.be/Hcgme7OcuCc (2:44): the app end to end plus a Built with Kiro segment. Check its visibility is **Public**, not Unlisted. |
 | Devpost description covering the problem, features and how it works | ✅ Done (draft) | Section 1 of this file. It still has to be pasted into Devpost. |
 | Kiro usage write-up covering spec, steering, hooks, PBT and MCP | 🟨 Partly done | Section 2 covers spec, steering, hooks, vibe coding and PBT. The MCP, powers, custom agents and CLI/Web/Crew lines are `[CONFIRM]`. |
 | Category selected: **Costume Contest** | ⬜ Not done | Chosen in the Devpost form. |
@@ -224,7 +224,7 @@ Before the final submit, also run `npm test` and `npm run build`. Both must exit
 
 ## 5. Steps only the entrant can do
 
-1. **Create the public GitHub repository.** Run `git init`, commit everything including `/.kiro`, and push to a new **public** GitHub repo (GitLab and Bitbucket are not accepted). Check that GitHub detects the MIT license in the About section. Make sure `/.kiro` is not ignored.
-2. **Deploy to Netlify.** Connect the GitHub repo in Netlify. `netlify.toml` already sets the build command (`npm run build`) and the publish folder (`dist`). Open the live URL on a desktop and on a phone, install it as a PWA, and try demo time travel.
-3. **Record and upload the video to YouTube.** Follow section 3, keep it under 3 minutes, set it to **Public**, and paste the link into Devpost.
+1. ✅ **Create the public GitHub repository.** Run `git init`, commit everything including `/.kiro`, and push to a new **public** GitHub repo (GitLab and Bitbucket are not accepted). Check that GitHub detects the MIT license in the About section. Make sure `/.kiro` is not ignored.
+2. ✅ **Deploy.** Done on Vercel (Vite preset, `npm run build`, output `dist`); every push to `main` redeploys. Open the live URL on a desktop and on a phone, install it as a PWA, and try demo time travel.
+3. ✅ **Record and upload the video to YouTube.** Follow section 3, keep it under 3 minutes, set it to **Public**, and paste the link into Devpost.
 4. **Submit on Devpost.** At kiroween.devpost.com, paste sections 1 and 2, fill in every `[CONFIRM]` line, add the live, GitHub and YouTube links, select **Costume Contest** (and any bonus categories), and submit before **December 4, 2026, 2:00 pm PT**.

@@ -4,9 +4,24 @@
 
 Haunt Me Later is a reminder app where every task is a ghost. As the deadline nears, and each time you snooze, the ghost escalates (Calm → Restless → Furious → Overdue). Finish the task to Exorcise it and leave a tombstone in the Graveyard.
 
-- **Live app:** _coming soon (Netlify URL)_
-- **Demo video:** _coming soon (YouTube URL)_
+- **Live app:** [hauntmelater.vercel.app](https://hauntmelater.vercel.app)
+- **Demo video:** [Watch on YouTube](https://youtu.be/Hcgme7OcuCc)
 - **Hackathon:** Kiroween 2026 · **Category:** Costume Contest
+
+![Haunt Me Later home screen: ghosts grouped by due date, escalating from Calm to Restless to Furious](docs/screenshots/03-home-escalation.jpg)
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Onboarding: "You said you'd do it later…" with a ghost drifting through a Gothic door](docs/screenshots/01-onboarding.jpg) | ![Summon a ghost: title, quick due times and four ghost types](docs/screenshots/02-summon.jpg) |
+| **Onboarding** | **Summon a ghost** |
+| ![Overdue overlay: the Plague Doctor takes over the screen with Exorcise, Haunt me later, Bargain and Hide for 5 minutes](docs/screenshots/04-overdue.jpg) | ![Graveyard: banished ghosts become tombstones with an epitaph](docs/screenshots/07-graveyard.jpg) |
+| **Overdue: the ghost takes over** | **Graveyard** |
+| ![Haunted Board: Summoned, Haunting and Banished columns](docs/screenshots/05-board.jpg) | ![Calendar: a month of ghosts colored by haunt level](docs/screenshots/06-calendar.jpg) |
+| **Haunted Board** | **Calendar** |
+
+<p align="center"><img src="docs/screenshots/08-phone.jpg" alt="Phone layout with the bottom navigation bar" width="280"><br><b>On a phone</b></p>
 
 ## The problem
 
