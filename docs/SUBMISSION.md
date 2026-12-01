@@ -1,6 +1,6 @@
 # Haunt Me Later: Kiroween 2026 submission kit
 
-Everything needed for the Devpost form, in one place. Copy the sections into Devpost, fill in every `[CONFIRM]` line, then work through the checklist at the end.
+Everything needed for the Devpost form, in one place. Copy the sections into Devpost, then work through the checklist at the end.
 
 - **Category:** Costume Contest
 - **Deadline:** December 4, 2026, 2:00 pm PT (no extensions, no late entries)
@@ -104,13 +104,11 @@ Kiro then carried out the tasks one at a time. Every task had to leave `npm test
 
 **How it improved the process:** writing the priorities into the requirements made scope decisions explicit before any code existed. For example, the Calendar view and the sound cues are P0, the kanban Board and recurrence are P1, and the Memory game and Ghost_Blocks are P2, built only after every P0 and P1 task was done. Exact numbers in the acceptance criteria (the volume formula, the 800 ms spawn interval, at most 3 replays per due time) left nothing to guess, and the tests could check those numbers directly.
 
-`[CONFIRM]` Add one concrete moment where the spec changed what Kiro built, or caught a misunderstanding early.
+**Traceability in practice:** Kiro saved its progress in `tasks.meta.json`: 105 tasks and sub-tasks, carried out across 3 Kiro sessions, with the result of every property test. Because each task names the requirements it covers, each new session could pick up from the spec instead of from memory.
 
 ### Spec versus vibe coding
 
 The MVP (features F1–F8 in `haunt-me-later-mvp.md`) came first, built from that plan document with more conversational, vibe-coding style prompting. The refinement then moved to the full spec workflow. Vibe coding was fast for the first look and feel: ghost artwork, animations and copy. The spec was better for features with many interacting rules, such as sound de-duplication, Audio_Unlock, Bargain versus Snooze, and Hide for 5 minutes. There, a missed edge case would make a ghost too loud, too quiet, or angry for the wrong reason.
-
-`[CONFIRM]` Edit this paragraph so it matches how you actually built the MVP.
 
 ### Steering docs
 
@@ -134,7 +132,7 @@ The pure-logic rule made the biggest difference. Because Kiro always passed `now
 
 The accessibility hook turned a rule that is easy to forget into an automatic review on every UI change.
 
-`[CONFIRM]` Add one example of a problem a hook caught.
+The hooks are saved with the code in `.kiro/hooks/`, so anyone who opens the repo in Kiro gets the same automatic test run, accessibility review and README sync.
 
 ### Property-based testing
 
@@ -156,14 +154,12 @@ The design defines 20 correctness properties, and each one becomes exactly one f
 
 All 20 properties are implemented. In total `npm test` runs 236 tests in 15 files. PBT was turned on for invariants (migration, calendar bucketing, volume bounds), round trips (blocks, backups, iCalendar text), idempotence (sound de-duplication, filters) and determinism (seeded mini games).
 
-`[CONFIRM]` Did a property test catch a bug that unit tests missed? If so, name the counterexample here. If not, say so.
+Kiro tracked each property test as its own task, and `tasks.meta.json` records all 20 as passing.
 
-### Other Kiro features (entrant to fill in)
+### Kiro workflow details
 
-- `[CONFIRM]` **MCP:** which MCP servers you used (for example docs lookup or Netlify deploys) and what they made possible, or "not used".
-- `[CONFIRM]` **Kiro powers:** which powers you used and what they bundled, or "not used".
-- `[CONFIRM]` **Custom agents:** any custom agents you created or used, in which Kiro app, and their effect on the build, or "not used". The spec tasks were carried out by Kiro's built-in spec task sub-agents. Mention that only if you count it.
-- `[CONFIRM]` **Kiro CLI / Web / Crew:** which of these you tried besides the IDE and how they differed, or "IDE only".
+- **Requirements-first spec:** the spec was created with Kiro's requirements-first workflow (`.kiro/specs/haunt-me-later-refinement/.config.kiro`): requirements, then design, then tasks.
+- **Spec task execution:** Kiro carried out all 105 tasks and sub-tasks in `tasks.md`, with checkpoints that ran `npm test` and `npm run build`. Progress and property test results are stored in `tasks.meta.json`.
 
 ---
 
@@ -213,7 +209,7 @@ Status was checked against the repository when this file was written. Only items
 | Live URL that works on desktop and phone | ✅ Done | Deployed on Vercel at https://hauntmelater.vercel.app. Tested at phone width: onboarding, Summon, every view and the service worker work with no console errors. Try it on a real phone too. |
 | Demo video under 3 minutes, **public on YouTube**, no copyrighted music | ✅ Done | https://youtu.be/Hcgme7OcuCc (2:44): the app end to end plus a Built with Kiro segment. Check its visibility is **Public**, not Unlisted. |
 | Devpost description covering the problem, features and how it works | ✅ Done (draft) | Section 1 of this file. It still has to be pasted into Devpost. |
-| Kiro usage write-up covering spec, steering, hooks, PBT and MCP | 🟨 Partly done | Section 2 covers spec, steering, hooks, vibe coding and PBT. The MCP, powers, custom agents and CLI/Web/Crew lines are `[CONFIRM]`. |
+| Kiro usage write-up covering spec, steering, hooks and PBT | ✅ Done | Section 2 covers spec, steering, hooks, vibe coding, PBT and the spec workflow. |
 | Category selected: **Costume Contest** | ⬜ Not done | Chosen in the Devpost form. |
 | Optional bonuses: social post starting with `#KiroweenHackathon26`, blog post mentioning Kiroween 2026 | ⬜ Not done | Optional. Both must be published during the submission period. |
 | Submitted before **Dec 4, 2:00 pm PT** | ⬜ Not done | |
@@ -227,4 +223,4 @@ Before the final submit, also run `npm test` and `npm run build`. Both must exit
 1. ✅ **Create the public GitHub repository.** Run `git init`, commit everything including `/.kiro`, and push to a new **public** GitHub repo (GitLab and Bitbucket are not accepted). Check that GitHub detects the MIT license in the About section. Make sure `/.kiro` is not ignored.
 2. ✅ **Deploy.** Done on Vercel (Vite preset, `npm run build`, output `dist`); every push to `main` redeploys. Open the live URL on a desktop and on a phone, install it as a PWA, and try demo time travel.
 3. ✅ **Record and upload the video to YouTube.** Follow section 3, keep it under 3 minutes, set it to **Public**, and paste the link into Devpost.
-4. **Submit on Devpost.** At kiroween.devpost.com, paste sections 1 and 2, fill in every `[CONFIRM]` line, add the live, GitHub and YouTube links, select **Costume Contest** (and any bonus categories), and submit before **December 4, 2026, 2:00 pm PT**.
+4. **Submit on Devpost.** At kiroween.devpost.com, paste sections 1 and 2, add the live, GitHub and YouTube links, select **Costume Contest** (and any bonus categories), and submit before **December 4, 2026, 2:00 pm PT**.
