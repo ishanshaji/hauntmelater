@@ -75,7 +75,12 @@ export function maxHauntLevel(activeList, now) {
   return max;
 }
 
+/** Ambience loop volume for a known Haunt_Level (0–3): (0.10 + 0.08 × level) × mv/100, clamped to 0..1. */
+export function ambienceVolumeForLevel(level, masterVolume) {
+  return clamp01((0.1 + 0.08 * clampLevel(level)) * (clampMaster(masterVolume) / 100));
+}
+
 /** Ambience loop volume: (0.10 + 0.08 × max Haunt_Level) × mv/100, clamped to 0..1 (Requirement 18.1, 18.2). */
 export function ambienceVolume(activeList, now, masterVolume) {
-  return clamp01((0.1 + 0.08 * maxHauntLevel(activeList, now)) * (clampMaster(masterVolume) / 100));
+  return ambienceVolumeForLevel(maxHauntLevel(activeList, now), masterVolume);
 }

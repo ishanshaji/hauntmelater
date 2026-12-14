@@ -8,17 +8,33 @@
 
 export const DUE_GROUPS = ['Overdue', 'Today', 'Tomorrow', 'This week', 'Later'];
 
-/** Local midnight at the start of the day containing `ms`, offset by `days`. */
-function startOfLocalDay(ms, days = 0) {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
-}
-
 /** Parse a Reminder's `dueAt` to ms, or NaN when missing/invalid. */
 function dueMs(reminder) {
   const value = reminder?.dueAt;
   if (value === null || value === undefined || value === '') return NaN;
   return new Date(value).getTime();
+}
+
+/**
+ * Precompute the three local calendar boundaries used by `dueGroupOf(ms, now, bounds)`.
+ * Computes `new Date(now)` once so callers scanning many reminders avoid repeated Date allocations.
+ *
+ * @param {number} now current time in ms
+ * @returns {{tomorrowStart: number, dayAfterStart: number, nextWeekStart: number}}
+ */
+export function dayBoundaries(now) {
+  const d = new Date(now);
+  const year = d.getFullYear();
+  const month = d.getMonth();
+  const date = d.getDate();
+  // getDay(): 0 = Sunday … 6 = Saturday. Days left until next Monday.
+  const weekday = d.getDay();
+  const daysToNextMonday = weekday === 0 ? 1 : 8 - weekday;
+  return {
+    tomorrowStart: new Date(year, month, date + 1).getTime(),
+    dayAfterStart: new Date(year, month, date + 2).getTime(),
+    nextWeekStart: new Date(year, month, date + daysToNextMonday).getTime(),
+  };
 }
 
 /**
@@ -35,19 +51,16 @@ function dueMs(reminder) {
  *
  * @param {number} ms  due time in ms (may be NaN)
  * @param {number} now current time in ms
+ * @param {{tomorrowStart: number, dayAfterStart: number, nextWeekStart: number}} [bounds]
+ *   optional precomputed boundaries from `dayBoundaries(now)`
  * @returns {string} one of DUE_GROUPS
  */
-export function dueGroupOf(ms, now) {
+export function dueGroupOf(ms, now, bounds) {
   if (!Number.isFinite(ms)) return 'Later';
   if (ms < now) return 'Overdue';
-  const tomorrowStart = startOfLocalDay(now, 1);
+  const { tomorrowStart, dayAfterStart, nextWeekStart } = bounds ?? dayBoundaries(now);
   if (ms < tomorrowStart) return 'Today';
-  const dayAfterStart = startOfLocalDay(now, 2);
   if (ms < dayAfterStart) return 'Tomorrow';
-  // getDay(): 0 = Sunday … 6 = Saturday. Days left until next Monday.
-  const weekday = new Date(now).getDay();
-  const daysToNextMonday = weekday === 0 ? 1 : 8 - weekday;
-  const nextWeekStart = startOfLocalDay(now, daysToNextMonday);
   if (ms < nextWeekStart) return 'This week';
   return 'Later';
 }
@@ -64,9 +77,10 @@ export function dueGroupOf(ms, now) {
  */
 export function groupByDue(activeList, now) {
   const groups = Object.fromEntries(DUE_GROUPS.map((g) => [g, []]));
+  const bounds = dayBoundaries(now);
   (activeList ?? []).forEach((reminder, index) => {
     const ms = dueMs(reminder);
-    groups[dueGroupOf(ms, now)].push({ reminder, ms, index });
+    groups[dueGroupOf(ms, now, bounds)].push({ reminder, ms, index });
   });
   const result = {};
   for (const name of DUE_GROUPS) {

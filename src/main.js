@@ -11,14 +11,19 @@ import { buildBackup, validateBackup, importMerge, importReplace } from './backu
 import { buildCalendar, icsFileName } from './ics.js';
 import { ghostPortrait, tombstoneSvg } from './ghosts.js';
 import { sounds } from './audio.js';
-import { planCue, pendingSoundStages, cueVolume, STAGE_CLIPS, maxHauntLevel, ambienceVolume } from './sound.js';
+import { planCue, cueVolume, STAGE_CLIPS, ambienceVolumeForLevel } from './sound.js';
 import { showReminderNotification, onNotificationOpen } from './notify.js';
 import { hideOverlay, overlayTargets } from './overlay.js';
+import {
+  buildActiveIndex, runTickPass, applyStageUpdates, maxHauntLevelFromIndex,
+  computeSignature, updateCountdownNodes, nextStageBoundary, createTickScheduler,
+} from './tick.js';
 import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
 import { viewFromHash, hashFor, titleFor } from './router.js';
 import {
   dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
 } from './calendar.js';
+
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
 import { calendarView } from './views/calendar.js';
 import { ghostGallery } from './views/home.js';
@@ -32,7 +37,7 @@ import { pagesView, TITLE_MAX } from './views/pages.js';
 import { COLUMNS, columnOf, setProgress } from './board.js';
 import { boardView } from './views/board.js';
 import {
-  DUE_GROUPS, dueGroupOf, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
+  DUE_GROUPS, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
 
@@ -270,6 +275,7 @@ function applyImport(mode) {
       : 'Every ghost in that file already haunts you.';
   }
   // Save all three, then show the banner once if any write failed (7.6).
+  invalidateActiveIndex();
   const saved = [saveReminders(reminders), savePages(pages), mode === 'replace' ? saveSettings(settings) : true];
   checked(saved.every(Boolean));
   if (openPageId && !pages.some((p) => p.id === openPageId)) openPageId = null;
@@ -433,6 +439,7 @@ function undoLast() {
   dismissUndo();
   reminders = restored.reminders;
   pages = restored.pages;
+  invalidateActiveIndex();
   cancelPageSave(); // persistPages below writes the restored pages
   persist();
   persistPages();
@@ -444,7 +451,30 @@ function undoLast() {
   render();
   if (!app.querySelector('.overlay')) app.querySelector('#view-title')?.focus({ preventScroll: true });
 }
-const active = () => reminders.filter((r) => r.status === 'active').sort((a, b) => new Date(a.dueAt) - new Date(b.dueAt));
+let activeIndex = null;
+let dueNodes = [];
+let todayEl = null;
+let tickScheduler = null;
+
+function getActiveIndex() {
+  if (!activeIndex) activeIndex = buildActiveIndex(reminders);
+  return activeIndex;
+}
+
+function invalidateActiveIndex() {
+  activeIndex = null;
+  tickScheduler?.rescheduleHidden();
+}
+
+function refreshDueNodes() {
+  dueNodes = Array.from(app.querySelectorAll('[data-due]'), (el) => ({
+    el,
+    dueMs: new Date(el.dataset.due).getTime(),
+  }));
+  todayEl = app.querySelector('.today');
+}
+
+const active = () => getActiveIndex().list;
 const done = () => reminders.filter((r) => r.status === 'done').sort((a, b) => new Date(b.completedAt) - new Date(a.completedAt));
 
 function localInputValue(ms) {
@@ -554,6 +584,7 @@ function updateHomeResults() {
   const region = app.querySelector('#home-results');
   if (!region) return;
   region.innerHTML = homeResults();
+  refreshDueNodes();
   app.querySelectorAll('[data-action=filter-type]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.type === homeFilter.type));
   });
@@ -927,12 +958,11 @@ function configureSound() {
  * loop starts at the right volume when it resumes.
  */
 let ambienceLevel = null;
-function updateAmbience() {
-  const currentTime = now();
-  const level = maxHauntLevel(reminders, currentTime);
-  const levelChanged = ambienceLevel !== null && level !== ambienceLevel;
-  ambienceLevel = level;
-  sounds.setAmbienceVolume(ambienceVolume(reminders, currentTime, settings.masterVolume), {
+function updateAmbience(level = null) {
+  const resolved = level ?? maxHauntLevelFromIndex(getActiveIndex(), now());
+  const levelChanged = ambienceLevel !== null && resolved !== ambienceLevel;
+  ambienceLevel = resolved;
+  sounds.setAmbienceVolume(ambienceVolumeForLevel(resolved, settings.masterVolume), {
     fadeMs: levelChanged ? 2000 : 0,
   });
 }
@@ -958,6 +988,8 @@ function render() {
   syncTitle();
   if (!settings.onboarded) {
     app.innerHTML = onboarding();
+    dueNodes = [];
+    todayEl = null;
     return;
   }
   const main = view === 'home' ? homeView()
@@ -985,6 +1017,7 @@ function render() {
     </div>
     <div id="sheet-root">${sheet()}${importDialog()}</div>
     <div id="overlay-root">${haunting}</div>`;
+  refreshDueNodes();
   if (editingId) app.querySelector('#summon-form input[name=title]')?.focus();
   if (importChoice) app.querySelector('.import-dialog [data-mode="merge"]')?.focus();
   if (haunting) app.querySelector('.overlay [data-action=exorcise]')?.focus();
@@ -992,10 +1025,8 @@ function render() {
 }
 
 // Includes the overlay targets so an expired hide re-shows the overlay on the next tick (19.4).
-const signature = () =>
-  // The Due_Group is included so the home list regroups when a day boundary passes (5.1).
-  active().map((r) => `${r.id}:${hauntLevel(r, now())}:${timeStage(r.dueAt, now())}:${dueGroupOf(new Date(r.dueAt).getTime(), now())}`).join(',')
-  + `|${overlayCandidates().map((r) => r.id).join(',')}`;
+// The Due_Group is included so the home list regroups when a day boundary passes (5.1).
+const signature = () => computeSignature(getActiveIndex(), now(), hiddenUntil, openedId);
 
 /* ------------------------------ routing ------------------------------ */
 
@@ -1035,23 +1066,32 @@ function playStageCue(r, currentTime) {
  * A reminder that jumps several stages at once gets one cue and one notification for its
  * current stage, and every reached stage is recorded in notifiedStages so none repeats.
  */
-function checkStages() {
+function processStageUpdates(idx, pass, currentTime) {
+  if (!pass.stageUpdates) return;
+  for (let i = 0; i < pass.stageUpdates.length; i += 1) {
+    const u = pass.stageUpdates[i];
+    if (u.stage >= 2) showReminderNotification(u.r, u.stage);
+  }
+  reminders = applyStageUpdates(reminders, idx, pass.stageUpdates);
+  // Several reminders crossing a stage in the same tick share one cue: the most urgent.
+  if (pass.loudest) playStageCue(pass.loudest.r, currentTime);
+  persist();
+}
+
+function runHiddenBoundary() {
   if (!settings.onboarded) return;
   const currentTime = now();
-  let loudest = null;
-  let changed = false;
-  reminders = reminders.map((r) => {
-    const pending = pendingSoundStages(r, currentTime);
-    if (!pending.length) return r;
-    const stage = timeStage(r.dueAt, currentTime);
-    if (!loudest || stage > loudest.stage) loudest = { r, stage };
-    if (stage >= 2) showReminderNotification(r, stage);
-    changed = true;
-    return { ...r, notifiedStages: [...r.notifiedStages, ...pending] };
+  const idx = getActiveIndex();
+  const pass = runTickPass({
+    activeIndex: idx,
+    now: currentTime,
+    hiddenUntil,
+    openedId,
+    checkStages: true,
+    includeSignature: false,
   });
-  // Several reminders crossing a stage in the same tick share one cue: the most urgent.
-  if (loudest) playStageCue(loudest.r, currentTime);
-  if (changed) persist();
+  processStageUpdates(idx, pass, currentTime);
+  updateAmbience(pass.maxLevel);
 }
 
 /* Overdue replays (17.12): every 5 minutes of overdue + overlay visible + tab visible, up to 3 per dueAt. */
@@ -1108,18 +1148,24 @@ function openReminder(id) {
 }
 
 function tick() {
-  checkStages();
-  checkReplays();
-  updateAmbience();
   const currentTime = now();
-  document.querySelectorAll('[data-due]').forEach((el) => {
-    el.textContent = formatCountdown(el.dataset.due, currentTime);
+  const idx = getActiveIndex();
+  const pass = runTickPass({
+    activeIndex: idx,
+    now: currentTime,
+    hiddenUntil,
+    openedId,
+    checkStages: settings.onboarded,
+    includeSignature: true,
   });
-  const today = app.querySelector('.today');
+  processStageUpdates(idx, pass, currentTime);
+  checkReplays();
+  updateAmbience(pass.maxLevel);
+  updateCountdownNodes(dueNodes, currentTime);
   const label = dateLabel.format(currentTime);
-  if (today && today.textContent !== label) today.textContent = label;
+  if (todayEl && todayEl.textContent !== label) todayEl.textContent = label;
   if (settings.onboarded && !editingId && !importChoice && !exorcising && !gaming && !composing && !boardDragging
-    && signature() !== lastSig) {
+    && pass.signature !== lastSig) {
     // A haunt change must still reach the screen while a page is being edited, so keep the caret (13.8).
     const focus = editorFocus();
     const onBoard = boardFocus();
@@ -1167,6 +1213,7 @@ function submitForm(form) {
     reminders = reminders.map((r) =>
       r.id === editingId ? { ...r, ...res.value, recurrence, notifiedStages: dueChanged ? [] : r.notifiedStages } : r);
   }
+  invalidateActiveIndex();
   persist();
   if (created && summonBlock) linkGhostBlock(summonBlock, created.id);
   closeSheet();
@@ -1352,6 +1399,7 @@ async function doBargain(id) {
     reminders = reminders.map((r) => (r.id !== id ? r
       : won ? { ...r, dueAt: new Date(now() + 10 * MINUTE).toISOString(), bargained: true, notifiedStages: [] }
         : { ...r, bargained: true }));
+    invalidateActiveIndex();
     persist();
     if (won) {
       if (openedId === id) openedId = null;
@@ -1379,6 +1427,7 @@ function exorciseNow(id) {
       withUndo(label, () => {
         reminders = reminders.map((r) => (r.id === id ? exorcise(r, at) : r));
         if (next) reminders.push(next);
+        invalidateActiveIndex();
         persist();
       });
     }
@@ -1401,6 +1450,7 @@ function doSnooze(id, opt) {
   if (exorcising === id) return;
   if (!SNOOZE_OPTIONS.includes(opt)) return;
   reminders = reminders.map((r) => (r.id === id ? snooze(r, opt, now()) : r));
+  invalidateActiveIndex();
   afterSnooze(id);
 }
 
@@ -1426,6 +1476,7 @@ function doCustomSnooze(form) {
     return;
   }
   reminders = reminders.map((x) => (x.id === id ? res.reminder : x));
+  invalidateActiveIndex();
   afterSnooze(id);
 }
 
@@ -1477,6 +1528,7 @@ function moveBoardCard(id, to) {
     return;
   }
   reminders = setProgress(reminders, id, to === 'Haunting' ? 'doing' : 'todo');
+  invalidateActiveIndex();
   persist();
   render();
   if (!editingId && !app.querySelector('.overlay')) {
@@ -2060,6 +2112,7 @@ app.addEventListener('click', (e) => {
       if (!tomb || !confirm(`Delete the tombstone “${tomb.title}” for good?`)) break;
       withUndo(`Deleted “${tomb.title}”.`, () => {
         reminders = reminders.filter((r) => r.id !== id);
+        invalidateActiveIndex();
         persist();
       });
       render();
@@ -2111,6 +2164,7 @@ app.addEventListener('click', (e) => {
         const doomed = reminders.find((r) => r.id === editingId);
         withUndo(`Deleted “${doomed?.title ?? 'ghost'}”.`, () => {
           reminders = reminders.filter((r) => r.id !== editingId);
+          invalidateActiveIndex();
           persist();
         });
         closeSheet();
@@ -2159,6 +2213,7 @@ app.addEventListener('click', (e) => {
     case 'import-cancel': cancelImport(); break;
     case 'tt':
       timeOffset = el.dataset.ms === '0' ? 0 : timeOffset + Number(el.dataset.ms);
+      invalidateActiveIndex();
       render();
       tick();
       break;
@@ -2170,6 +2225,7 @@ app.addEventListener('click', (e) => {
         pages = [];
         settings = loadSettings();
         timeOffset = 0;
+        invalidateActiveIndex();
         hiddenUntil = {};
         refusedId = null;
         importChoice = null;
@@ -2351,9 +2407,16 @@ window.addEventListener('hashchange', () => {
   if (next !== view) showView(next);
   syncHash(true); // canonicalise unknown or unimplemented hashes to the view actually shown
 });
+tickScheduler = createTickScheduler({
+  isHidden: () => document.hidden,
+  getNow: now,
+  onTick: tick,
+  onHiddenBoundary: runHiddenBoundary,
+  getNextBoundary: () => (settings.onboarded ? nextStageBoundary(getActiveIndex(), now()) : null),
+});
 syncHash(true);
 render();
-tick();
-setInterval(tick, 1000);
+if (!document.hidden) tick();
+tickScheduler.start();
 onNotificationOpen(openReminder);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+document.addEventListener('visibilitychange', () => tickScheduler.onVisibilityChange());

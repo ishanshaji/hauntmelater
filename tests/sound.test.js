@@ -6,6 +6,7 @@ import {
   planCue,
   pendingSoundStages,
   ambienceVolume,
+  ambienceVolumeForLevel,
   maxHauntLevel,
 } from '../src/sound.js';
 import { HOUR } from '../src/logic.js';
@@ -205,5 +206,19 @@ describe('ambienceVolume (Requirements 18.1, 18.2)', () => {
     expect(maxHauntLevel(list, NOW)).toBe(1);
     expect(ambienceVolume(list, NOW, 100)).toBeCloseTo(0.18, 10);
     expect(ambienceVolume([ghostAt(3, 'done')], NOW, 100)).toBeCloseTo(0.1, 10);
+  });
+
+  it('ambienceVolumeForLevel matches ambienceVolume for every level and masterVolume', () => {
+    for (const mv of [0, 10, 50, 70, 100, -10, 200, NaN]) {
+      expect(ambienceVolumeForLevel(0, mv)).toBeCloseTo(ambienceVolume([], NOW, mv), 10);
+      for (const level of [0, 1, 2, 3]) {
+        const list = [ghostAt(level)];
+        expect(ambienceVolumeForLevel(level, mv)).toBeCloseTo(ambienceVolume(list, NOW, mv), 10);
+      }
+    }
+    // Clamps out-of-range levels identically to maxHauntLevel
+    expect(ambienceVolumeForLevel(-2, 100)).toBeCloseTo(0.1, 10);
+    expect(ambienceVolumeForLevel(99, 100)).toBeCloseTo(0.34, 10);
+    expect(ambienceVolumeForLevel(NaN, 100)).toBeCloseTo(0.1, 10);
   });
 });

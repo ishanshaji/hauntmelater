@@ -16,7 +16,8 @@ export const SNOOZE_OPTIONS = ['10m', '1h', 'tomorrow'];
 
 /** 0 Calm, 1 Restless, 2 Furious, 3 Overdue — based on time left only. */
 export function timeStage(dueAt, now) {
-  const msLeft = new Date(dueAt).getTime() - now;
+  const dueMs = typeof dueAt === 'number' ? dueAt : new Date(dueAt).getTime();
+  const msLeft = dueMs - now;
   if (msLeft < 0) return 3;
   if (msLeft <= HOUR) return 2;
   if (msLeft <= 24 * HOUR) return 1;
@@ -110,7 +111,7 @@ export function graveyardStats(reminders) {
 }
 
 export function formatCountdown(dueAt, now) {
-  let ms = new Date(dueAt).getTime() - now;
+  let ms = (typeof dueAt === 'number' ? dueAt : new Date(dueAt).getTime()) - now;
   const overdue = ms < 0;
   ms = Math.abs(ms);
   const s = Math.floor(ms / 1000);
