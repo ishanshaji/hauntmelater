@@ -21,7 +21,8 @@ export function buildBackup(reminders, pages, settings, now) {
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isString = (v) => typeof v === 'string';
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
-const isDateString = (v) => typeof v === 'string' && Number.isFinite(new Date(v).getTime());
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+const isDateString = (v) => typeof v === 'string' && ISO_DATE_RE.test(v) && Number.isFinite(Date.parse(v));
 const isCount = (v) => Number.isInteger(v) && v >= 0;
 // Backup data is plain JSON, so a JSON round-trip gives a deep copy that never aliases the input.
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -94,6 +95,19 @@ function listProblem(list, kind, check) {
 
 const fail = (error) => ({ ok: false, error, value: null });
 
+const normalizeReminder = (r) => ({
+  ...clone(r),
+  dueAt: new Date(r.dueAt).toISOString(),
+  createdAt: new Date(r.createdAt).toISOString(),
+  completedAt: r.completedAt === null ? null : new Date(r.completedAt).toISOString(),
+});
+
+const normalizePage = (p) => ({
+  ...clone(p),
+  createdAt: new Date(p.createdAt).toISOString(),
+  updatedAt: new Date(p.updatedAt).toISOString(),
+});
+
 /**
  * Validate a parsed Backup_File (or its raw JSON text) before anything is stored (Req 1.2, 1.3).
  * Returns { ok, error, value }. On success `value` is a deep copy shaped like
@@ -128,8 +142,8 @@ export function validateBackup(parsed) {
     value: {
       version: data.version,
       exportedAt: isString(data.exportedAt) ? data.exportedAt : null,
-      reminders: clone(data.reminders),
-      pages: clone(pages),
+      reminders: data.reminders.map(normalizeReminder),
+      pages: pages.map(normalizePage),
       settings: isObject(data.settings) ? clone(data.settings) : {},
     },
   };
