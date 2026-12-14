@@ -199,6 +199,17 @@ function ghostBlock(b, reminders, now) {
         <span class="stage stage-${s.level}">${esc(s.label)}</span></span></span></div>`;
 }
 
+export function renderEditableBlock(b, kind, only) {
+  const id = esc(b.id);
+  const placeholder = kind === 'text' ? 'Write, or start with # ## [] ---' : KIND_LABELS[kind];
+  const editable = `<span class="pg-text" id="pg-text-${id}" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="false"
+    aria-label="${KIND_LABELS[kind]} block" data-block="${id}" data-placeholder="${esc(placeholder)}"
+    ${only ? 'data-only="1"' : ''}>${esc(b.text ?? '')}</span>`;
+  if (kind === 'heading1') return `<h2 class="pg-heading">${editable}</h2>`;
+  if (kind === 'heading2') return `<h3 class="pg-heading">${editable}</h3>`;
+  return editable;
+}
+
 function blockBody(b, only, reminders, now) {
   const id = esc(b.id);
   if (b.kind === 'divider') {
@@ -206,13 +217,10 @@ function blockBody(b, only, reminders, now) {
   }
   if (b.kind === 'ghost') return ghostBlock(b, reminders, now);
   const kind = KIND_LABELS[b.kind] ? b.kind : 'text';
-  const placeholder = kind === 'text' ? 'Write, or start with # ## [] ---' : KIND_LABELS[kind];
   const check = kind === 'todo'
-    ? `<input type="checkbox" class="pg-check" data-block="${id}" ${b.checked ? 'checked' : ''} aria-label="Done">`
+    ? `<label class="pg-check-target"><span id="pg-check-label-${id}" class="sr-only">Mark task done:</span><input type="checkbox" class="pg-check" data-block="${id}" ${b.checked ? 'checked' : ''} aria-labelledby="pg-check-label-${id} pg-text-${id}"></label>`
     : '';
-  return `${check}<div class="pg-text" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="false"
-    aria-label="${KIND_LABELS[kind]} block" data-block="${id}" data-placeholder="${esc(placeholder)}"
-    ${only ? 'data-only="1"' : ''}>${esc(b.text ?? '')}</div>`;
+  return `${check}${renderEditableBlock(b, kind, only)}`;
 }
 
 function pageEditor(pages, page, reminders, now) {
