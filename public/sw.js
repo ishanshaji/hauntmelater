@@ -1,14 +1,25 @@
-const CACHE = 'hml-v3';
+const SHELL_CACHE = 'hml-v4';
+const RUNTIME_CACHE = 'hml-runtime-v4';
+const ACTIVE_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE]);
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/icon.svg',
   '/icon-180.png', '/icon-192.png', '/icon-512.png',
-  '/audio/ambience.ogg', '/audio/ghost-moan.mp3', '/audio/hit-bassy.mp3', '/audio/hit-high.mp3',
-  '/art/manor.jpg', '/art/threshold.jpg', '/art/graveyard.jpg',
-  '/art/study.jpg', '/art/health.jpg', '/art/money.jpg', '/art/other.jpg',
 ];
 
+function isRuntimeAsset(pathname) {
+  return (
+    pathname.startsWith('/art/') ||
+    pathname.startsWith('/audio/') ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/icon.svg' ||
+    pathname === '/icon-180.png' ||
+    pathname === '/icon-192.png' ||
+    pathname === '/icon-512.png'
+  );
+}
+
 async function cacheShell() {
-  const cache = await caches.open(CACHE);
+  const cache = await caches.open(SHELL_CACHE);
   await cache.addAll(SHELL);
   const index = await cache.match('/index.html');
   const html = await index.text();
@@ -23,27 +34,77 @@ self.addEventListener('install', (e) => {
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((key) => key.startsWith('hml-') && key !== CACHE).map((key) => caches.delete(key))))
+    .then((keys) => Promise.all(keys.filter((key) => key.startsWith('hml-') && !ACTIVE_CACHES.has(key)).map((key) => caches.delete(key))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        if ((res.ok || res.type === 'opaque') && res.status !== 206) {
-          const copy = res.clone();
-          e.waitUntil(caches.open(CACHE).then((cache) => cache.put(e.request, copy)).catch(() => {}));
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (e.request.mode === 'navigate') {
+    const responsePromise = fetch(e.request).then((res) => {
+      if (res.status === 200) {
+        const copy = res.clone();
+        return caches.open(SHELL_CACHE)
+          .then((cache) => cache.put('/index.html', copy))
+          .catch(() => {})
+          .then(() => res);
+      }
+      return res;
+    });
+    e.respondWith(
+      responsePromise.catch(async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        return (await cache.match('/index.html')) ?? Response.error();
+      })
+    );
+    return;
+  }
+
+  if (url.pathname.startsWith('/assets/')) {
+    e.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const cached = await cache.match(e.request, { ignoreVary: true });
+        if (cached) return cached;
+        try {
+          const res = await fetch(e.request);
+          if (res.ok && res.status !== 206) {
+            await cache.put(e.request, res.clone()).catch(() => {});
+          }
+          return res;
+        } catch {
+          return Response.error();
         }
-        return res;
       })
-      .catch(async () => {
-        const cache = await caches.open(CACHE);
-        return await cache.match(e.request)
-          ?? (e.request.mode === 'navigate' ? await cache.match('/index.html') : null)
-          ?? Response.error();
-      })
-  );
+    );
+    return;
+  }
+
+  if (isRuntimeAsset(url.pathname)) {
+    const revalidate = fetch(e.request).then(async (res) => {
+      if (res.ok && res.status !== 206) {
+        const copy = res.clone();
+        const runtimeCache = await caches.open(RUNTIME_CACHE);
+        await runtimeCache.put(e.request, copy).catch(() => {});
+      }
+      return res;
+    });
+    e.waitUntil(revalidate.catch(() => {}));
+    e.respondWith(
+      (async () => {
+        const runtimeCache = await caches.open(RUNTIME_CACHE);
+        const cached = (await runtimeCache.match(e.request, { ignoreVary: true }))
+          ?? (await (await caches.open(SHELL_CACHE)).match(e.request, { ignoreVary: true }));
+        if (cached) return cached;
+        try {
+          return await revalidate;
+        } catch {
+          return Response.error();
+        }
+      })()
+    );
+  }
 });
 // Selecting a reminder notification focuses the app (or opens it) and asks it to open that reminder.
 self.addEventListener('notificationclick', (e) => {
