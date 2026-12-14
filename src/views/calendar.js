@@ -3,11 +3,9 @@
 
 import { dayKey, monthGrid, bucketByDay } from '../calendar.js';
 import { hauntLevel, STAGE_NAMES } from '../logic.js';
+import { esc, srOnly } from './a11y.js';
 
 export const VISIBLE_PER_DAY = 3;
-
-const esc = (s) =>
-  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const monthLabel = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const weekdayShort = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
@@ -19,9 +17,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function reminderItem(r, currentTime) {
   const level = hauntLevel(r, currentTime);
   const time = timeShort.format(new Date(r.dueAt));
-  return `<li><button type="button" class="cal-item haunt-${level}" data-action="edit" data-id="${esc(r.id)}"
-    aria-label="Edit ${esc(r.title)}, due ${esc(time)}, ${STAGE_NAMES[level]}">
-    <span class="cal-time" aria-hidden="true">${esc(time)}</span> <span class="cal-title">${esc(r.title)}</span></button></li>`;
+  return `<li><button type="button" class="cal-item haunt-${level}" data-action="edit" data-id="${esc(r.id)}"><span class="cal-time">${esc(time)}</span> <span class="cal-title">${esc(r.title)}</span>${srOnly(`, ${STAGE_NAMES[level]}, edit reminder`)}</button></li>`;
 }
 
 function tombItem(r) {
@@ -61,12 +57,17 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
     const hidden = items.length - shown.length;
     const listId = `cal-list-${key}`;
 
-    const label = [
+    const dateDetails = [
       dayLong.format(d),
       isToday ? 'today' : '',
       plural(items.length, 'reminder', 'reminders'),
       tombs.length ? plural(tombs.length, 'banished ghost', 'banished ghosts') : '',
+      canSummon ? 'summon ghost' : '',
     ].filter(Boolean).join(', ');
+
+    const dateControl = canSummon
+      ? `<button type="button" class="cal-date" data-action="cal-day" data-day="${key}">${d.getDate()}${srOnly(`, ${dateDetails}`)}</button>`
+      : `<span class="cal-date">${d.getDate()}${srOnly(`, ${dateDetails}`)}</span>`;
 
     const more = hidden > 0
       ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" aria-expanded="false"
@@ -77,9 +78,9 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
         : '';
 
     return `<div class="cal-day${isToday ? ' is-today' : ''}${outside ? ' is-outside' : ''}${canSummon ? ' can-summon' : ''}"
-      role="gridcell" tabindex="0" aria-label="${esc(label)}" data-day="${key}"
+      role="gridcell" data-day="${key}"
       ${isToday ? 'aria-current="date"' : ''} ${canSummon ? 'data-action="cal-day"' : ''}>
-      <span class="cal-date" aria-hidden="true">${d.getDate()}</span>
+      ${dateControl}
       ${shown.length || tombs.length ? `<ul class="cal-items" id="${listId}">
         ${shown.map((r) => reminderItem(r, now)).join('')}
         ${tombs.map(tombItem).join('')}
