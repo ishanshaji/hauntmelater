@@ -19,6 +19,7 @@ import {
 } from '../src/pages.js';
 import { createReminder, exorcise, HOUR } from '../src/logic.js';
 import { validateBackup } from '../src/backup.js';
+import { pagesView } from '../src/views/pages.js';
 
 // Builds a valid Block with the given id.
 const blockWithId = (id) =>
@@ -480,5 +481,134 @@ describe('Ghost_Blocks (Requirement 23.2–23.5)', () => {
       expect(ghostBlockState(ghost, [], NOW).kind).toBe('gone');
       expect(ghostBlockState({ ...ghost, reminderId: null }, [reminder('r1', NOW + HOUR)], NOW).kind).toBe('gone');
     });
+  });
+});
+
+describe('pagesView tree rendering and indexing', () => {
+  const BASE = Date.UTC(2026, 9, 31, 12, 0, 0);
+  const mk = (id, parentId, title, offsetMin) => ({
+    ...newPage(BASE + offsetMin * 60_000, id, parentId),
+    title,
+  });
+
+  const extractOptions = (html) =>
+    [...html.matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)].map((m) => ({
+      value: m[1],
+      label: m[2],
+    }));
+
+  const extractSubPageIds = (html) =>
+    [...html.matchAll(/class="pg-sub-link" data-action="pg-open" data-page="([^"]+)"/g)].map((m) => m[1]);
+
+  it('renders root editor with move options excluding self/descendants and sub-pages newest first', () => {
+    const pages = [
+      mk('r1', null, 'Root One', 1),
+      mk('c-old', 'r1', 'Child Old', 2),
+      mk('c-new', 'r1', 'Child New', 5),
+      mk('g1', 'c-old', 'Grandchild', 3),
+      mk('r2', null, 'Alpha Root', 4),
+    ];
+    const snapshot = structuredClone(pages);
+    const html = pagesView({ pages, openPageId: 'r1' });
+
+    expect(pages).toEqual(snapshot);
+    expect(extractOptions(html)).toEqual([
+      { value: '', label: 'Top level' },
+      { value: 'r2', label: 'Alpha Root' },
+    ]);
+    expect(extractSubPageIds(html)).toEqual(['c-new', 'c-old']);
+    expect(html).toContain('<span aria-current="page">👻 Root One</span>');
+  });
+
+  it('renders leaf editor with full localeCompare-sorted breadcrumb move options, including empty titles', () => {
+    const pages = [
+      mk('r1', null, 'Root One', 1),
+      mk('c1', 'r1', 'Child One', 2),
+      mk('g1', 'c1', 'Grandchild', 3),
+      mk('empty', null, '', 4),
+      mk('under-empty', 'empty', 'Under Empty', 5),
+    ];
+    const html = pagesView({ pages, openPageId: 'g1' });
+
+    const expected = [
+      { value: 'empty', label: '' },
+      { value: 'under-empty', label: ' / Under Empty' },
+      { value: 'r1', label: 'Root One' },
+      { value: 'c1', label: 'Root One / Child One' },
+    ].sort((a, b) => a.label.localeCompare(b.label));
+
+    expect(extractOptions(html)).toEqual([{ value: '', label: 'Top level' }, ...expected]);
+    expect(html).toContain('data-page="r1">👻 Root One</button>');
+    expect(html).toContain('data-page="c1">👻 Child One</button>');
+    expect(html).toContain('<span aria-current="page">👻 Grandchild</span>');
+  });
+
+  it('renders expanded trees with newest-first siblings and surfaces orphan roots at the top level', () => {
+    const pages = [
+      mk('r1', null, 'Older Root', 1),
+      mk('c-old', 'r1', 'Old Child', 2),
+      mk('c-new', 'r1', 'New Child', 6),
+      mk('g1', 'c-new', 'Deep Leaf', 7),
+      mk('orphan', 'does-not-exist', 'Orphan Page', 10),
+    ];
+    const html = pagesView({ pages, openPageId: null, expanded: new Set(['r1', 'c-new']) });
+
+    const openOrder = [...html.matchAll(/class="pg-item" data-action="pg-open" data-page="([^"]+)"/g)].map((m) => m[1]);
+    expect(openOrder).toEqual(['orphan', 'r1', 'c-new', 'g1', 'c-old']);
+    expect(html).toContain('id="pg-sub-r1"');
+    expect(html).toContain('id="pg-sub-c-new"');
+    expect(html).toContain('aria-expanded="true"');
+  });
+
+  it('handles cyclic stored data without infinite loops and preserves per-node cycle breadcrumb trails', () => {
+    const cyclic = [
+      mk('x', 'y', 'Cycle X', 1),
+      mk('y', 'x', 'Cycle Y', 2),
+      mk('t', 'x', 'Tail T', 3),
+      mk('z', null, 'Free Z', 4),
+    ];
+
+    // Editing z: x, y, and t are all valid move targets; each cyclic node must start its own trail.
+    const htmlZ = pagesView({ pages: cyclic, openPageId: 'z' });
+    const expectedZ = [
+      { value: 'y', label: 'Cycle X / Cycle Y' },
+      { value: 'x', label: 'Cycle Y / Cycle X' },
+      { value: 't', label: 'Cycle Y / Cycle X / Tail T' },
+    ].sort((a, b) => a.label.localeCompare(b.label));
+    expect(extractOptions(htmlZ)).toEqual([{ value: '', label: 'Top level' }, ...expectedZ]);
+
+    // Editing x: y and t are descendants of x so only z is allowed.
+    const htmlX = pagesView({ pages: cyclic, openPageId: 'x' });
+    expect(extractOptions(htmlX)).toEqual([
+      { value: '', label: 'Top level' },
+      { value: 'z', label: 'Free Z' },
+    ]);
+    expect(htmlX).toContain('data-page="y">👻 Cycle Y</button>');
+    expect(htmlX).toContain('<span aria-current="page">👻 Cycle X</span>');
+
+    // Tree view terminates cleanly when expanded.
+    const htmlTree = pagesView({ pages: cyclic, openPageId: null, expanded: new Set(['z', 'x', 'y']) });
+    expect(htmlTree).toContain('data-page="z"');
+  });
+
+  it('renders a 500-page nested tree well below the baseline cubic stall', () => {
+    const pages = [];
+    for (let i = 0; i < 500; i++) {
+      const parentId = i === 0 ? null : `p${Math.floor((i - 1) / 3)}`;
+      pages.push(mk(`p${i}`, parentId, `Page ${String(i).padStart(4, '0')}`, i));
+    }
+    const expanded = new Set(pages.map((p) => p.id));
+
+    const start = performance.now();
+    const rootHtml = pagesView({ pages, openPageId: 'p0' });
+    const leafHtml = pagesView({ pages, openPageId: 'p499' });
+    const treeHtml = pagesView({ pages, openPageId: null, expanded });
+    const elapsed = performance.now() - start;
+
+    expect(rootHtml).toContain('data-page="p0"');
+    expect(leafHtml).toContain('data-page="p499"');
+    expect(treeHtml).toContain('id="pg-sub-p0"');
+    // Baseline root editor alone took ~1,530 ms at 500 pages; indexed rendering takes <20 ms total.
+    expect(elapsed).toBeLessThan(250);
   });
 });

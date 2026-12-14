@@ -80,15 +80,32 @@ export function topLevelPages(pages) {
     .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
-// All transitive child ids of page `id`, excluding `id` itself (13.12). Cycle-safe.
-export function descendants(pages, id) {
+// Indexes pages into `byId` and `childrenByParent` maps in a single O(N) pass.
+export function indexPages(pages) {
+  const byId = new Map();
+  const childrenByParent = new Map();
+  for (const p of pages) {
+    byId.set(p.id, p);
+    let kids = childrenByParent.get(p.parentId);
+    if (!kids) {
+      kids = [];
+      childrenByParent.set(p.parentId, kids);
+    }
+    kids.push(p);
+  }
+  return { byId, childrenByParent };
+}
+
+// All transitive child ids of page `id` using a prebuilt `childrenByParent` map (13.12). Cycle-safe.
+export function descendantsFromIndex(childrenByParent, id) {
   const seen = new Set([id]);
   const out = [];
   const queue = [id];
-  while (queue.length) {
-    const parent = queue.shift();
-    for (const p of pages) {
-      if (p.parentId === parent && !seen.has(p.id)) {
+  for (let i = 0; i < queue.length; i++) {
+    const kids = childrenByParent.get(queue[i]);
+    if (!kids) continue;
+    for (const p of kids) {
+      if (!seen.has(p.id)) {
         seen.add(p.id);
         out.push(p.id);
         queue.push(p.id);
@@ -98,15 +115,29 @@ export function descendants(pages, id) {
   return out;
 }
 
+// All transitive child ids of page `id`, excluding `id` itself (13.12). Cycle-safe.
+export function descendants(pages, id) {
+  return descendantsFromIndex(indexPages(pages).childrenByParent, id);
+}
+
 // True when page `id` may be placed under `newParentId` (14.4).
 // `null` moves the page to the top level. Rejects unknown pages, unknown parents,
 // the page itself and any of its descendants, so an accepted move never creates a cycle.
 export function canMovePage(pages, id, newParentId) {
-  if (!pages.some((p) => p.id === id)) return false;
+  const byId = new Map();
+  for (const p of pages) byId.set(p.id, p);
+  if (!byId.has(id)) return false;
   if (newParentId == null) return true;
   if (newParentId === id) return false;
-  if (!pages.some((p) => p.id === newParentId)) return false;
-  return !descendants(pages, id).includes(newParentId);
+  let cur = byId.get(newParentId);
+  if (!cur) return false;
+  const seen = new Set();
+  while (cur && !seen.has(cur.id)) {
+    if (cur.id === id) return false;
+    seen.add(cur.id);
+    cur = cur.parentId == null ? undefined : byId.get(cur.parentId);
+  }
+  return true;
 }
 
 // Re-parents page `id` under `newParentId` (14.4). Rejected moves return the tree
@@ -123,11 +154,8 @@ export function movePage(pages, id, newParentId, now) {
   });
 }
 
-// Pages from the top-level ancestor down to page `id` (14.3).
-// Unknown ids return []. Missing parents end the trail; a cycle in stored data
-// stops the walk at the first repeated page instead of looping forever.
-export function breadcrumb(pages, id) {
-  const byId = new Map(pages.map((p) => [p.id, p]));
+// Pages from the top-level ancestor down to page `id` using a prebuilt `byId` map (14.3).
+export function breadcrumbFromMap(byId, id) {
   const trail = [];
   const seen = new Set();
   let cur = byId.get(id);
@@ -137,6 +165,15 @@ export function breadcrumb(pages, id) {
     cur = cur.parentId == null ? undefined : byId.get(cur.parentId);
   }
   return trail.reverse();
+}
+
+// Pages from the top-level ancestor down to page `id` (14.3).
+// Unknown ids return []. Missing parents end the trail; a cycle in stored data
+// stops the walk at the first repeated page instead of looping forever.
+export function breadcrumb(pages, id) {
+  const byId = new Map();
+  for (const p of pages) byId.set(p.id, p);
+  return breadcrumbFromMap(byId, id);
 }
 
 // Converts the `todo` block `blockId` into a Ghost_Block linked to `reminderId` (23.2).
