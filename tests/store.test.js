@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fc from 'fast-check';
-import { migrate, loadReminders, loadPages, saveReminders, savePages } from '../src/store.js';
+import {
+  migrate, loadReminders, loadPages, saveReminders, savePages, loadSettings, saveSettings,
+} from '../src/store.js';
 
 const DAY = 24 * 3600 * 1000;
 const isoDate = fc
@@ -152,5 +154,19 @@ describe('store load/save with localStorage', () => {
     failWrites = true;
     expect(saveReminders([{ id: 'a' }])).toBe(false);
     expect(savePages([{ id: 'p' }])).toBe(false);
+  });
+
+  it('loadSettings defaults keepUndoOpen to false when empty or missing from legacy storage', () => {
+    expect(loadSettings().keepUndoOpen).toBe(false);
+    data.set('hml.settings.v1', JSON.stringify({ gentleMode: true, soundOn: false }));
+    const loaded = loadSettings();
+    expect(loaded.keepUndoOpen).toBe(false);
+    expect(loaded.gentleMode).toBe(true);
+    expect(loaded.soundOn).toBe(false);
+  });
+
+  it('loadSettings preserves keepUndoOpen when saved as true', () => {
+    expect(saveSettings({ ...loadSettings(), keepUndoOpen: true })).toBe(true);
+    expect(loadSettings().keepUndoOpen).toBe(true);
   });
 });

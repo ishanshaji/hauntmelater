@@ -19,11 +19,14 @@ import {
   buildActiveIndex, runTickPass, applyStageUpdates, maxHauntLevelFromIndex,
   computeSignature, updateCountdownNodes, nextStageBoundary, createTickScheduler,
 } from './tick.js';
-import { snapshot, restore, resurrectDraft } from './undo.js';
-import { viewFromHash, hashFor } from './router.js';
-import { newReminderTimeFor } from './calendar.js';
+import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
+import { viewFromHash, hashFor, titleFor } from './router.js';
+import {
+  dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
+} from './calendar.js';
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
 import { calendarView } from './views/calendar.js';
+import { ghostGallery } from './views/home.js';
 import { playBanish, playTyping, playMemory } from './views/games.js';
 import { ARCADE_GAMES, normalizeBestScores, recordBest, bestLabel } from './arcade.js';
 import {
@@ -36,6 +39,13 @@ import { boardView } from './views/board.js';
 import {
   DUE_GROUPS, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
+import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+
+const DISCLOSURE_TRIGGER_SELECTOR = [
+  '[data-action="snooze-menu"][aria-expanded="true"]',
+  '[data-action="snooze-pick"][aria-expanded="true"]',
+  '[data-action="board-menu"][aria-expanded="true"]',
+].join(', ');
 
 const app = document.getElementById('app');
 const reduceMotionMQ = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -70,6 +80,7 @@ let summonAt = null; // { day, dueAt } when the Summon form was opened from a Ca
 let summonBlock = null; // { pageId, blockId, title } when Summon was opened by Summon as ghost (23.2)
 let calMonth = null; // { year, month } shown in the Calendar_View; null means the current month
 let calExpanded = null; // YYYY-MM-DD of the Day_Cell whose "+N more" list is open (16.3)
+let calActiveDay = null; // YYYY-MM-DD of the active Day_Cell for roving tabindex
 let timeOffset = 0; // demo time travel (ms), in memory only
 let lastSig = '';
 let formErrors = {};
@@ -274,19 +285,100 @@ function applyImport(mode) {
 
 /* ------------------------------ undo toast ------------------------------ */
 
-// Polite live region outside #app, so re-renders never drop it and modals never make it inert (4.5).
-const UNDO_MS = 8000;
+// Polite live regions outside #app, so re-renders never drop them and modals never make them inert (4.5).
+const toastStack = document.createElement('div');
+toastStack.className = 'toast-stack';
+const statusRegion = document.createElement('div');
+statusRegion.className = 'status-region';
+statusRegion.setAttribute('role', 'status');
+statusRegion.setAttribute('aria-live', 'polite');
 const undoRegion = document.createElement('div');
 undoRegion.className = 'undo-region';
 undoRegion.setAttribute('aria-live', 'polite');
-document.body.append(undoRegion);
+toastStack.append(statusRegion, undoRegion);
+document.body.append(toastStack);
 let undoSnap = null;
 let undoTimer = 0;
+let undoRemaining = 0;
+let undoDeadline = 0;
+let undoHovered = false;
+let undoFocused = false;
+let statusTimer = 0;
+
+function clearUndoTimer() {
+  clearTimeout(undoTimer);
+  undoTimer = 0;
+  undoDeadline = 0;
+}
+
+function startUndoTimer(ms) {
+  clearUndoTimer();
+  if (!undoSnap || ms == null || ms <= 0) {
+    undoRemaining = 0;
+    return;
+  }
+  undoRemaining = ms;
+  if (undoHovered || undoFocused) return;
+  undoDeadline = Date.now() + undoRemaining;
+  undoTimer = setTimeout(dismissUndo, undoRemaining);
+}
+
+function pauseUndoTimer() {
+  if (!undoTimer) return;
+  undoRemaining = Math.max(1, undoDeadline - Date.now());
+  clearUndoTimer();
+}
+
+function resumeUndoTimer() {
+  if (!undoSnap || undoHovered || undoFocused || undoTimer) return;
+  if (undoTimeoutMs(settings) === null || undoRemaining <= 0) return;
+  undoDeadline = Date.now() + undoRemaining;
+  undoTimer = setTimeout(dismissUndo, undoRemaining);
+}
+
+function syncUndoTimer() {
+  const timeout = undoTimeoutMs(settings);
+  if (timeout === null) {
+    clearUndoTimer();
+    undoRemaining = 0;
+  } else if (undoSnap && !undoTimer && undoRemaining === 0) {
+    startUndoTimer(timeout);
+  }
+}
+
+undoRegion.addEventListener('pointerenter', () => {
+  undoHovered = true;
+  pauseUndoTimer();
+});
+undoRegion.addEventListener('pointerleave', () => {
+  undoHovered = false;
+  resumeUndoTimer();
+});
+undoRegion.addEventListener('focusin', () => {
+  undoFocused = true;
+  pauseUndoTimer();
+});
+undoRegion.addEventListener('focusout', (e) => {
+  if (e.relatedTarget && undoRegion.contains(e.relatedTarget)) return;
+  undoFocused = false;
+  resumeUndoTimer();
+});
 
 function dismissUndo() {
-  clearTimeout(undoTimer);
+  clearUndoTimer();
   undoSnap = null;
+  undoRemaining = 0;
+  undoHovered = false;
+  undoFocused = false;
   undoRegion.replaceChildren();
+}
+
+function dismissUndoManually() {
+  const hadFocus = undoRegion.contains(document.activeElement);
+  dismissUndo();
+  if (hadFocus && !app.querySelector('.overlay')) {
+    app.querySelector('#view-title')?.focus({ preventScroll: true });
+  }
 }
 
 /**
@@ -304,26 +396,40 @@ function withUndo(label, action) {
   toast.className = 'undo-toast';
   const text = document.createElement('p');
   text.textContent = label;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn small primary';
-  button.textContent = 'Undo';
-  button.addEventListener('click', undoLast);
-  toast.append(text, button);
+  const actions = document.createElement('div');
+  actions.className = 'undo-actions';
+  const undoButton = document.createElement('button');
+  undoButton.type = 'button';
+  undoButton.className = 'btn small primary';
+  undoButton.textContent = 'Undo';
+  undoButton.addEventListener('click', undoLast);
+  const dismissButton = document.createElement('button');
+  dismissButton.type = 'button';
+  dismissButton.className = 'btn small ghosty';
+  dismissButton.textContent = 'Dismiss';
+  dismissButton.addEventListener('click', dismissUndoManually);
+  actions.append(undoButton, dismissButton);
+  toast.append(text, actions);
   undoRegion.append(toast);
-  undoTimer = setTimeout(dismissUndo, UNDO_MS);
+  startUndoTimer(undoTimeoutMs(settings));
 }
 
-/** A short confirmation in the same polite region, with no Undo button. Replaces any toast showing. */
+function dismissStatus() {
+  clearTimeout(statusTimer);
+  statusTimer = 0;
+  statusRegion.replaceChildren();
+}
+
+/** A short confirmation in a separate polite status region, without clearing an active Undo_Toast. */
 function showToast(label) {
-  dismissUndo();
+  dismissStatus();
   const toast = document.createElement('div');
-  toast.className = 'undo-toast';
+  toast.className = 'undo-toast status-toast';
   const text = document.createElement('p');
   text.textContent = label;
   toast.append(text);
-  undoRegion.append(toast);
-  undoTimer = setTimeout(dismissUndo, 5000);
+  statusRegion.append(toast);
+  statusTimer = setTimeout(dismissStatus, 5000);
 }
 
 function undoLast() {
@@ -532,12 +638,7 @@ function homeView() {
       <span class="section-detail">Choose one to start a reminder.</span>
     </div>
     <div class="gallery">
-      ${Object.entries(TYPES).map(([type, t]) => `<button class="gallery-card" data-action="new" data-type="${type}"
-        aria-label="Summon ${t.ghost}, ${t.label}">
-        <span class="gallery-art">${ghostPortrait(type)}</span>
-        <span class="gallery-caption"><span><small>${t.label}</small><strong>${t.ghost}</strong></span>
-          <span class="gallery-arrow" aria-hidden="true">→</span></span>
-      </button>`).join('')}
+      ${ghostGallery(TYPES)}
     </div>
   </section>`;
 }
@@ -573,9 +674,34 @@ function graveyardView() {
 function renderCalendar() {
   const today = new Date(now());
   const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+  const grid = monthGrid(year, month);
+  const activeDay = calActiveDay && grid.some((d) => dayKey(d) === calActiveDay)
+    ? calActiveDay
+    : defaultActiveDay(grid, year, month, dayKey(today));
+  calActiveDay = activeDay;
   return calendarView({
-    reminders, now: now(), year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded,
+    reminders, now: now(), year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded, activeDay,
   });
+}
+
+function focusCalendarDay(key) {
+  const cell = app.querySelector(`.cal-day[data-day="${CSS.escape(key)}"]`);
+  if (!cell) return;
+  cell.querySelector('button.cal-date, button.cal-item, .cal-date[tabindex]')
+    ?.focus({ preventScroll: true });
+}
+
+function moveCalendarActiveDay(nextKey) {
+  const [y, m] = nextKey.split('-').map(Number);
+  const today = new Date(now());
+  const cur = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+  if (y !== cur.year || (m - 1) !== cur.month) {
+    calMonth = { year: y, month: m - 1 };
+    calExpanded = null;
+  }
+  calActiveDay = nextKey;
+  render();
+  focusCalendarDay(nextKey);
 }
 
 /** Previous/Next step the shown month by `delta`; Today (delta null) returns to the current month (16.1). */
@@ -585,6 +711,7 @@ function moveCalendar(delta, focusSelector) {
   const d = delta === null ? today : new Date(base.year, base.month + delta, 1);
   calMonth = { year: d.getFullYear(), month: d.getMonth() };
   calExpanded = null;
+  calActiveDay = delta === null ? dayKey(today) : null;
   render();
   app.querySelector(focusSelector)?.focus({ preventScroll: true });
 }
@@ -594,6 +721,7 @@ function summonOnDay(key) {
   const [y, m, d] = key.split('-').map(Number);
   const day = new Date(y, m - 1, d);
   if (!Number.isFinite(day.getTime()) || key < localDateStamp(now())) return;
+  calActiveDay = key;
   editingId = 'new';
   summonType = null;
   summonDraft = null;
@@ -641,6 +769,8 @@ function settingsView() {
           ${settingSwitch('musicOn')}</label>
         <div class="row"><span><strong>Notifications</strong><br><span class="dim">Status: ${perm}. They fire while the app is open.</span><br><span class="dim">Closed the app? Add a ghost to your calendar and it still finds you.</span></span>
           ${perm === 'default' ? '<button class="btn small" data-action="ask-notify">Allow</button>' : ''}</div>
+        <label class="row"><span><strong>Keep undo notices open</strong><br><span class="dim">Undo notices stay on screen until you choose Undo, Dismiss, or press Escape.</span></span>
+          ${settingSwitch('keepUndoOpen')}</label>
       </div>
     </section>
     <section class="setting-group" aria-labelledby="arcade-title">
@@ -689,31 +819,33 @@ function sheet() {
   const recurrence = RECURRENCE.includes(v.recurrence) ? v.recurrence : 'none';
   const e = formErrors;
   return `<div class="scrim" data-action="close-sheet"></div>
-  <form class="sheet" id="summon-form" role="dialog" aria-modal="true" aria-labelledby="sheet-title" novalidate>
-    <h2 id="sheet-title">${r ? 'Reshape the ghost' : 'Summon a ghost'}</h2>
-    <label>Title
-      <input name="title" maxlength="80" required value="${esc(v.title)}" ${e.title ? 'aria-invalid="true" aria-describedby="title-error"' : ''} autocomplete="off">
-      ${e.title ? `<span class="err" id="title-error">${e.title}</span>` : ''}</label>
-    <div class="presets" role="group" aria-label="Quick due times">
-      ${QUICK_PRESETS.map((p) => `<button type="button" class="chip" data-action="due-preset" data-preset="${p}">${QUICK_PRESET_LABELS[p]}</button>`).join('')}
-    </div>
-    <label>Due date and time
-      <input name="dueAt" type="datetime-local" required value="${localInputValue(new Date(v.dueAt).getTime())}" ${e.dueAt ? 'aria-invalid="true" aria-describedby="due-error"' : ''}>
-      ${e.dueAt ? `<span class="err" id="due-error">${e.dueAt}</span>` : ''}</label>
-    <fieldset><legend>Type</legend>
-      <div class="types">${Object.entries(TYPES).map(([k, t]) => `
-        <label class="type"><input type="radio" name="type" value="${k}" ${v.type === k ? 'checked' : ''}>
-          <span class="type-option">${ghostPortrait(k)}<span>${t.label}<small>${t.ghost}</small></span></span></label>`).join('')}</div></fieldset>
-    <label>Recurrence
-      <select name="recurrence">${RECURRENCE.map((k) => `<option value="${k}" ${recurrence === k ? 'selected' : ''}>${RECURRENCE_LABELS[k]}</option>`).join('')}</select></label>
-    <label><span>Note <span class="dim">(optional)</span></span>
-      <textarea name="note" rows="2" maxlength="300">${esc(v.note)}</textarea></label>
-    <div class="form-actions">
-      ${r ? '<button type="button" class="btn danger" data-action="delete">Delete</button>' : ''}
-      <button type="button" class="btn ghosty" data-action="close-sheet">Cancel</button>
-      <button type="submit" class="btn primary">${r ? 'Save' : 'Summon'}</button>
-    </div>
-  </form>`;
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <form id="summon-form" novalidate>
+      <h2 id="sheet-title">${r ? 'Reshape the ghost' : 'Summon a ghost'}</h2>
+      <label>Title
+        <input name="title" maxlength="80" required value="${esc(v.title)}" ${e.title ? 'aria-invalid="true" aria-describedby="title-error"' : ''} autocomplete="off">
+        ${e.title ? `<span class="err" id="title-error">${e.title}</span>` : ''}</label>
+      <div class="presets" role="group" aria-label="Quick due times">
+        ${QUICK_PRESETS.map((p) => `<button type="button" class="chip" data-action="due-preset" data-preset="${p}">${QUICK_PRESET_LABELS[p]}</button>`).join('')}
+      </div>
+      <label>Due date and time
+        <input name="dueAt" type="datetime-local" required value="${localInputValue(new Date(v.dueAt).getTime())}" ${e.dueAt ? 'aria-invalid="true" aria-describedby="due-error"' : ''}>
+        ${e.dueAt ? `<span class="err" id="due-error">${e.dueAt}</span>` : ''}</label>
+      <fieldset><legend>Type</legend>
+        <div class="types">${Object.entries(TYPES).map(([k, t]) => `
+          <label class="type"><input type="radio" name="type" value="${k}" ${v.type === k ? 'checked' : ''}>
+            <span class="type-option">${ghostPortrait(k)}<span>${t.label}<small>${t.ghost}</small></span></span></label>`).join('')}</div></fieldset>
+      <label>Recurrence
+        <select name="recurrence">${RECURRENCE.map((k) => `<option value="${k}" ${recurrence === k ? 'selected' : ''}>${RECURRENCE_LABELS[k]}</option>`).join('')}</select></label>
+      <label><span>Note <span class="dim">(optional)</span></span>
+        <textarea name="note" rows="2" maxlength="300">${esc(v.note)}</textarea></label>
+      <div class="form-actions">
+        ${r ? '<button type="button" class="btn danger" data-action="delete">Delete</button>' : ''}
+        <button type="button" class="btn ghosty" data-action="close-sheet">Cancel</button>
+        <button type="submit" class="btn primary">${r ? 'Save' : 'Summon'}</button>
+      </div>
+    </form>
+  </div>`;
 }
 
 /** Merge or Replace choice for a validated Backup_File, asked before anything is written (1.4). */
@@ -839,8 +971,18 @@ function applyPreferences() {
   sounds.music(wantMusic());
 }
 
+function syncTitle() {
+  const page = view === 'pages' ? openPage() : null;
+  document.title = titleFor({
+    onboarded: settings.onboarded,
+    view,
+    pageTitle: page?.title ?? null,
+  });
+}
+
 function render() {
   applyPreferences();
+  syncTitle();
   if (!settings.onboarded) {
     app.innerHTML = onboarding();
     dueNodes = [];
@@ -855,6 +997,7 @@ function render() {
   const haunting = overlay();
   app.innerHTML = `
     <div class="app-frame" ${editingId || haunting || importChoice ? 'inert' : ''}>
+      <a class="skip-link" href="#main-content">Skip to main content</a>
       <aside class="sidebar">
         <div class="sidebar-brand">${brand()}</div>
         <nav aria-label="Main">${tabs.map(([key, label, symbol]) =>
@@ -867,7 +1010,7 @@ function render() {
         <span class="today">${dateLabel.format(now())}</span>
         <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
       </header>
-      <main class="canvas" data-view="${view}">${main}</main>
+      <main id="main-content" class="canvas" tabindex="-1" data-view="${view}">${main}</main>
     </div>
     <div id="sheet-root">${sheet()}${importDialog()}</div>
     <div id="overlay-root">${haunting}</div>`;
@@ -1108,7 +1251,7 @@ function closeSheet() {
     ? `[data-action="edit"][data-id="${CSS.escape(editingId ?? '')}"]`
     : block ? `.pg-blocks .pg-ghost[data-block="${block}"], [data-action="pg-summon"][data-block="${block}"]`
     : summonDraft ? `[data-action="resurrect"][data-id="${CSS.escape(summonDraft.fromId)}"]`
-      : summonAt ? `.cal-day[data-day="${CSS.escape(summonAt.day)}"]`
+      : summonAt ? `button.cal-date[data-day="${CSS.escape(summonAt.day)}"]`
         : summonType ? `.gallery-card[data-type="${summonType}"]` : '#main-summon';
   editingId = null;
   summonType = null;
@@ -1796,7 +1939,12 @@ app.addEventListener('input', (e) => {
   if (el.matches('.pg-text')) onBlockInput(el);
   else if (el.id === 'pg-title') {
     const title = checkTitle(el);
-    if (title !== null) updateOpenPage((p) => ({ ...p, title }));
+    if (title !== null) {
+      updateOpenPage((p) => ({ ...p, title }));
+      syncTitle();
+      const heading = app.querySelector('#view-title');
+      if (heading) heading.textContent = title;
+    }
   }
 });
 
@@ -1885,8 +2033,12 @@ app.addEventListener('focusout', (e) => {
   const el = e.target;
   if (!el.closest?.('.pg-editor')) return;
   if (el.id === 'pg-title' && checkTitle(el) === null) {
-    el.value = openPage()?.title ?? DEFAULT_PAGE_TITLE; // an empty title reverts to the last valid one
+    const restored = openPage()?.title ?? DEFAULT_PAGE_TITLE;
+    el.value = restored; // an empty title reverts to the last valid one
     checkTitle(el);
+    syncTitle();
+    const heading = app.querySelector('#view-title');
+    if (heading) heading.textContent = restored;
   }
   flushPageSave();
 });
@@ -1898,6 +2050,14 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 
 app.addEventListener('click', (e) => {
   if (wantMusic()) sounds.music(true); // first gesture unlocks autoplay
+  const skip = e.target.closest('.skip-link');
+  if (skip) {
+    e.preventDefault();
+    const target = app.querySelector('#main-content');
+    target?.focus();
+    target?.scrollIntoView?.({ block: 'start' });
+    return;
+  }
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const { action, id } = el.dataset;
@@ -1956,9 +2116,12 @@ app.addEventListener('click', (e) => {
       break;
     }
     // From the Calendar_View this is an edit, not a snooze: snoozeCount never changes (16.5).
-    case 'edit':
+    case 'edit': {
       if (!reminders.some((r) => r.id === id)) break;
+      const calCell = el.closest?.('.cal-day[data-day]');
+      if (calCell) calActiveDay = calCell.dataset.day;
       editingId = id; summonDraft = null; summonAt = null; summonBlock = null; formErrors = {}; render(); break;
+    }
     case 'add-calendar': exportToCalendar(id); break;
     case 'cal-day': summonOnDay(el.dataset.day); break;
     case 'cal-prev': moveCalendar(-1, '[data-action="cal-prev"]'); break;
@@ -1966,6 +2129,7 @@ app.addEventListener('click', (e) => {
     case 'cal-today': moveCalendar(null, '[data-action="cal-today"]'); break;
     case 'cal-more': {
       const day = el.dataset.day;
+      calActiveDay = day;
       calExpanded = calExpanded === day ? null : day;
       render();
       app.querySelector(`.cal-more[data-day="${CSS.escape(day)}"]`)?.focus({ preventScroll: true });
@@ -2004,17 +2168,13 @@ app.addEventListener('click', (e) => {
       break;
     case 'exorcise': doExorcise(id); break;
     case 'snooze-menu': {
-      const m = document.getElementById(el.getAttribute('aria-controls'));
-      m.hidden = !m.hidden;
-      el.setAttribute('aria-expanded', String(!m.hidden));
+      toggleDisclosure(el, { root: app });
       break;
     }
     case 'snooze': doSnooze(id, el.dataset.opt); break;
     case 'snooze-pick': { // reveal the Pick a time field in place (6.5)
-      const form = document.getElementById(el.getAttribute('aria-controls'));
-      form.hidden = !form.hidden;
-      el.setAttribute('aria-expanded', String(!form.hidden));
-      if (!form.hidden) form.elements.snoozeAt.focus();
+      const state = toggleDisclosure(el, { root: app });
+      if (state?.open) state.panel.elements.snoozeAt.focus();
       break;
     }
     case 'due-preset': { // Quick_Due_Preset sets the due field; focus stays on the button (6.1, 6.2)
@@ -2029,14 +2189,10 @@ app.addEventListener('click', (e) => {
       // Toggle in place (no render) so focus stays on the button; one menu open at a time.
       const opening = boardMenuId !== id;
       app.querySelectorAll('[data-action="board-menu"][aria-expanded="true"]').forEach((button) => {
-        button.setAttribute('aria-expanded', 'false');
-        document.getElementById(button.getAttribute('aria-controls')).hidden = true;
+        toggleDisclosure(button, { open: false, root: app });
       });
       boardMenuId = opening ? id : null;
-      if (opening) {
-        el.setAttribute('aria-expanded', 'true');
-        document.getElementById(el.getAttribute('aria-controls')).hidden = false;
-      }
+      if (opening) toggleDisclosure(el, { open: true, root: app });
       break;
     }
     case 'board-move': moveBoardCard(id, el.dataset.to); break;
@@ -2072,6 +2228,7 @@ app.addEventListener('click', (e) => {
         backupStatus = { text: '', error: false };
         calMonth = null;
         calExpanded = null;
+        calActiveDay = null;
         cancelPageSave();
         openPageId = null;
         boardMenuId = null;
@@ -2140,21 +2297,34 @@ app.addEventListener('change', (e) => {
     app.querySelector('[data-setting="showBanished"]')?.focus({ preventScroll: true });
     return;
   }
+  if (key === 'keepUndoOpen') syncUndoTimer();
   applyPreferences();
   app.querySelectorAll('[data-setting]').forEach((control) => {
     if (control.dataset.setting === key) control.checked = settings[key];
   });
 });
 
-// Keyboard: Enter or Space on a focused Day_Cell (not on a control inside it) acts like selecting its empty area (16.4).
+// Keyboard: ARIA grid navigation across Calendar days with roving tabindex.
 app.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
-  const cell = e.target;
-  if (!cell.matches?.('.cal-day[data-action="cal-day"]')) return;
+  const cell = e.target.closest?.('.cal-day[data-day]');
+  if (!cell || !cell.closest('.cal-grid')) return;
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  const key = cell.dataset.day;
+  let next = null;
+  switch (e.key) {
+    case 'ArrowLeft': next = stepCalendarDay(key, -1); break;
+    case 'ArrowRight': next = stepCalendarDay(key, 1); break;
+    case 'ArrowUp': next = stepCalendarDay(key, -7); break;
+    case 'ArrowDown': next = stepCalendarDay(key, 7); break;
+    case 'Home': next = rowBoundaryDay(key, 'start'); break;
+    case 'End': next = rowBoundaryDay(key, 'end'); break;
+    case 'PageUp': next = shiftMonthDay(key, -1); break;
+    case 'PageDown': next = shiftMonthDay(key, 1); break;
+    default: return;
+  }
   e.preventDefault();
-  summonOnDay(cell.dataset.day);
+  moveCalendarActiveDay(next);
 });
-
 app.addEventListener('submit', (e) => {
   if (e.target.matches?.('form.snooze-pick')) {
     e.preventDefault();
@@ -2185,14 +2355,17 @@ document.addEventListener('keydown', (e) => {
     cancelImport();
     return;
   }
-  if (e.key === 'Escape' && boardMenuId && view === 'board') { // close the Move to menu, focus its button
-    const button = app.querySelector(`[data-action="board-menu"][data-id="${CSS.escape(boardMenuId)}"]`);
-    boardMenuId = null;
-    if (button) {
-      button.setAttribute('aria-expanded', 'false');
-      document.getElementById(button.getAttribute('aria-controls')).hidden = true;
-      button.focus({ preventScroll: true });
-    }
+  if (e.key === 'Escape' && closeActiveDisclosureOnEscape(e, app, {
+    selector: DISCLOSURE_TRIGGER_SELECTOR,
+    onClose: ({ trigger }) => {
+      if (trigger.dataset.action === 'board-menu') boardMenuId = null;
+    },
+  })) {
+    return;
+  }
+  if (e.key === 'Escape' && undoSnap
+    && !document.querySelector('[aria-modal="true"], .overlay, .game-layer, dialog[open], .snooze-menu:not([hidden])')) {
+    dismissUndoManually();
     return;
   }
   if (e.key === 'n' && canSummonByKey(e)) { // `n` opens the Summon form (6.4)
@@ -2209,15 +2382,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Tab') return;
   const dialog = app.querySelector('[aria-modal="true"]');
   if (!dialog) return;
-  const controls = [...dialog.querySelectorAll('button, input, textarea')].filter(
-    (control) => !control.disabled && control.getClientRects().length
-      && (control.type !== 'radio' || control.checked),
-  );
-  const edge = e.shiftKey ? controls[0] : controls.at(-1);
-  if (document.activeElement === edge || !dialog.contains(document.activeElement)) {
-    e.preventDefault();
-    (e.shiftKey ? controls.at(-1) : controls[0])?.focus();
-  }
+  trapFocusKeydown(e, dialog);
 });
 reduceMotionMQ?.addEventListener?.('change', () => {
   if (editingId || exorcising || gaming) applyPreferences();
