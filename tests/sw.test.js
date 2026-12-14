@@ -1,0 +1,374 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import vm from 'node:vm';
+import { describe, it, expect, vi } from 'vitest';
+
+const ROOT = resolve(import.meta.dirname, '..');
+const SW_PATH = resolve(ROOT, 'public/sw.js');
+const ORIGIN = 'https://hauntmelater.test';
+
+const SAMPLE_INDEX_HTML = `<!doctype html>
+<html>
+<head>
+  <script type="module" src="/assets/index-BdLmxnhZ.js"></script>
+  <link rel="stylesheet" href="/assets/index-B1ieyrPf.css" />
+</head>
+<body><div id="app"></div></body>
+</html>`;
+
+function normalizeKey(req) {
+  const raw = typeof req === 'string' ? req : req.url;
+  const u = new URL(raw, ORIGIN);
+  return u.origin === ORIGIN ? u.pathname + u.search : u.href;
+}
+
+function createMockResponse(body = '', { status = 200, headers = {}, type = 'basic' } = {}) {
+  const res = {
+    status,
+    ok: status >= 200 && status < 300,
+    type,
+    headers,
+    body,
+    async text() {
+      return String(body);
+    },
+    clone() {
+      return createMockResponse(body, { status, headers: { ...headers }, type });
+    },
+  };
+  return res;
+}
+
+function createSwEnv(fetchImpl) {
+  const listeners = new Map();
+  const stores = new Map();
+  const matchCalls = [];
+
+  const getStore = (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    return stores.get(name);
+  };
+
+  const makeCache = (name) => {
+    const store = getStore(name);
+    return {
+      async addAll(urls) {
+        for (const u of urls) {
+          const res = await fetchFn(u);
+          if (!res.ok) throw new Error(`addAll failed for ${u}: ${res.status}`);
+          store.set(normalizeKey(u), res.clone());
+        }
+      },
+      async match(req, opts) {
+        matchCalls.push({ cache: name, key: normalizeKey(req), opts });
+        const hit = store.get(normalizeKey(req));
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req, res) {
+        if (res.status === 206) {
+          throw new TypeError('Partial response (status code 206) is unsupported');
+        }
+        store.set(normalizeKey(req), res.clone());
+      },
+      async keys() {
+        return [...store.keys()];
+      },
+    };
+  };
+
+  const caches = {
+    async open(name) {
+      return makeCache(name);
+    },
+    async keys() {
+      return [...stores.keys()];
+    },
+    async delete(name) {
+      return stores.delete(name);
+    },
+  };
+
+  const fetchFn = vi.fn(fetchImpl ?? (async (req) => {
+    const key = normalizeKey(req);
+    if (key === '/index.html' || key === '/') {
+      return createMockResponse(SAMPLE_INDEX_HTML, { status: 200 });
+    }
+    return createMockResponse(`body:${key}`, { status: 200 });
+  }));
+
+  const windows = [];
+  const self = {
+    location: new URL(ORIGIN),
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    skipWaiting: vi.fn(async () => {}),
+    clients: {
+      claim: vi.fn(async () => {}),
+      matchAll: vi.fn(async () => windows),
+      openWindow: vi.fn(async (url) => ({ url })),
+    },
+  };
+
+  const MockResponse = {
+    error: vi.fn(() => ({ status: 0, ok: false, type: 'error' })),
+  };
+
+  const context = vm.createContext({
+    self,
+    caches,
+    fetch: fetchFn,
+    URL,
+    Response: MockResponse,
+    Set,
+    Promise,
+    encodeURIComponent,
+  });
+
+  const code = readFileSync(SW_PATH, 'utf8');
+  vm.runInContext(code, context, { filename: 'public/sw.js' });
+
+  async function dispatchExtendable(type, extra = {}) {
+    const handler = listeners.get(type);
+    expect(handler).toBeTypeOf('function');
+    const waitPromises = [];
+    const event = {
+      ...extra,
+      waitUntil(p) {
+        waitPromises.push(Promise.resolve(p));
+      },
+    };
+    handler(event);
+    await Promise.all(waitPromises);
+    return event;
+  }
+
+  async function dispatchFetch(url, { method = 'GET', mode = 'cors' } = {}) {
+    const handler = listeners.get(typeForFetch);
+    expect(handler).toBeTypeOf('function');
+    const waitPromises = [];
+    let responded = false;
+    let responsePromise = null;
+    const request = {
+      url: new URL(url, ORIGIN).href,
+      method,
+      mode,
+    };
+    const event = {
+      request,
+      waitUntil(p) {
+        waitPromises.push(Promise.resolve(p));
+      },
+      respondWith(p) {
+        responded = true;
+        responsePromise = Promise.resolve(p);
+      },
+    };
+    handler(event);
+    const response = responded ? await responsePromise : null;
+    return {
+      responded,
+      response,
+      waitAll: () => Promise.all(waitPromises),
+    };
+  }
+
+  const typeForFetch = 'fetch';
+
+  return {
+    self,
+    caches,
+    stores,
+    matchCalls,
+    fetchFn,
+    windows,
+    MockResponse,
+    dispatchExtendable,
+    dispatchFetch,
+  };
+}
+
+describe('public/sw.js service worker', () => {
+  it('install caches only core shell and fingerprinted /assets/* bundles, not /art/* or /audio/*', async () => {
+    const env = createSwEnv();
+    await env.dispatchExtendable('install');
+
+    const cacheNames = await env.caches.keys();
+    expect(cacheNames).toEqual(['hml-v4']);
+
+    const cachedKeys = [...env.stores.get('hml-v4').keys()];
+    expect(cachedKeys).toEqual([
+      '/',
+      '/index.html',
+      '/manifest.webmanifest',
+      '/icon.svg',
+      '/icon-180.png',
+      '/icon-192.png',
+      '/icon-512.png',
+      '/assets/index-BdLmxnhZ.js',
+      '/assets/index-B1ieyrPf.css',
+    ]);
+    expect(cachedKeys.some((k) => k.startsWith('/art/'))).toBe(false);
+    expect(cachedKeys.some((k) => k.startsWith('/audio/'))).toBe(false);
+    expect(env.self.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('activate deletes stale hml-* caches and preserves active caches and unrelated caches', async () => {
+    const env = createSwEnv();
+    env.stores.set('hml-v2', new Map());
+    env.stores.set('hml-v3', new Map());
+    env.stores.set('hml-runtime-v3', new Map());
+    env.stores.set('hml-v4', new Map([['/index.html', createMockResponse('ok')]]));
+    env.stores.set('hml-runtime-v4', new Map([['/art/manor.jpg', createMockResponse('img')]]));
+    env.stores.set('other-app-v1', new Map());
+
+    await env.dispatchExtendable('activate');
+
+    expect(await env.caches.keys()).toEqual(['hml-v4', 'hml-runtime-v4', 'other-app-v1']);
+    expect(env.self.clients.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetch serves /assets/* cache-first without calling fetch() on a cache hit, and caches on miss', async () => {
+    const env = createSwEnv();
+    await env.dispatchExtendable('install');
+    env.fetchFn.mockClear();
+
+    // Cache hit for precached bundle
+    const hit = await env.dispatchFetch('/assets/index-BdLmxnhZ.js');
+    expect(hit.responded).toBe(true);
+    expect(await hit.response.text()).toBe('body:/assets/index-BdLmxnhZ.js');
+    expect(env.fetchFn).not.toHaveBeenCalled();
+    expect(env.matchCalls).toContainEqual({
+      cache: 'hml-v4',
+      key: '/assets/index-BdLmxnhZ.js',
+      opts: { ignoreVary: true },
+    });
+
+    // Cache miss for another fingerprinted asset
+    const miss = await env.dispatchFetch('/assets/chunk-ABC123.js');
+    expect(miss.responded).toBe(true);
+    expect(await miss.response.text()).toBe('body:/assets/chunk-ABC123.js');
+    expect(env.fetchFn).toHaveBeenCalledTimes(1);
+    expect(env.stores.get('hml-v4').has('/assets/chunk-ABC123.js')).toBe(true);
+  });
+
+  it('fetch serves cached /art/* and /audio/* immediately (SWR), revalidates in background, and ignores 206 responses', async () => {
+    let networkVersion = 1;
+    let resolveBgFetch;
+    const bgFetchPromise = new Promise((resolve) => {
+      resolveBgFetch = resolve;
+    });
+
+    const env = createSwEnv(async (req) => {
+      const key = normalizeKey(req);
+      if (key === '/audio/range.mp3') {
+        return createMockResponse('partial-bytes', { status: 206 });
+      }
+      if (key === '/art/manor.jpg' && networkVersion === 2) {
+        return bgFetchPromise;
+      }
+      return createMockResponse(`${key}:v${networkVersion}`, { status: 200 });
+    });
+
+    // First visit to /art/manor.jpg (miss -> fetch and populate hml-runtime-v4)
+    const first = await env.dispatchFetch('/art/manor.jpg');
+    await first.waitAll();
+    expect(first.responded).toBe(true);
+    expect(await first.response.text()).toBe('/art/manor.jpg:v1');
+    expect(env.stores.get('hml-runtime-v4').has('/art/manor.jpg')).toBe(true);
+
+    // Second visit to /art/manor.jpg (hit -> returns cached v1 immediately while v2 is still pending!)
+    networkVersion = 2;
+    const second = await env.dispatchFetch('/art/manor.jpg');
+    expect(second.responded).toBe(true);
+    expect(await second.response.text()).toBe('/art/manor.jpg:v1');
+
+    // Now finish background revalidation and verify runtime cache was updated to v2
+    resolveBgFetch(createMockResponse('/art/manor.jpg:v2', { status: 200 }));
+    await second.waitAll();
+    const updated = await (await env.caches.open('hml-runtime-v4')).match('/art/manor.jpg');
+    expect(await updated.text()).toBe('/art/manor.jpg:v2');
+
+    // Audio 200 response caches normally
+    const audioFull = await env.dispatchFetch('/audio/ghost-moan.mp3');
+    await audioFull.waitAll();
+    expect(audioFull.response.status).toBe(200);
+    expect(env.stores.get('hml-runtime-v4').has('/audio/ghost-moan.mp3')).toBe(true);
+
+    // Audio 206 Partial Content response plays normally and is NOT written to Cache Storage
+    const audioRange = await env.dispatchFetch('/audio/range.mp3');
+    await audioRange.waitAll();
+    expect(audioRange.response.status).toBe(206);
+    expect(await audioRange.response.text()).toBe('partial-bytes');
+    expect(env.stores.get('hml-runtime-v4').has('/audio/range.mp3')).toBe(false);
+  });
+
+  it('fetch runs network-first for navigate requests, updates cached /index.html on 200, and falls back offline', async () => {
+    let online = true;
+    let htmlVersion = 'v1-html';
+    const env = createSwEnv(async (req) => {
+      const key = normalizeKey(req);
+      if (req.mode === 'navigate' || key === '/' || key === '/index.html') {
+        if (!online) throw new Error('offline');
+        return createMockResponse(htmlVersion, { status: 200 });
+      }
+      return createMockResponse(`body:${key}`, { status: 200 });
+    });
+
+    // Online navigation updates cached /index.html
+    htmlVersion = 'v2-fresh-html';
+    const navOnline = await env.dispatchFetch('/graveyard', { mode: 'navigate' });
+    await navOnline.waitAll();
+    expect(navOnline.responded).toBe(true);
+    expect(await navOnline.response.text()).toBe('v2-fresh-html');
+    const cachedIndex = await (await env.caches.open('hml-v4')).match('/index.html');
+    expect(await cachedIndex.text()).toBe('v2-fresh-html');
+
+    // Offline navigation falls back to cached /index.html
+    online = false;
+    const navOffline = await env.dispatchFetch('/manor', { mode: 'navigate' });
+    expect(navOffline.responded).toBe(true);
+    expect(await navOffline.response.text()).toBe('v2-fresh-html');
+  });
+
+  it('fetch ignores non-GET and cross-origin requests', async () => {
+    const env = createSwEnv();
+    const post = await env.dispatchFetch('/assets/index-BdLmxnhZ.js', { method: 'POST' });
+    expect(post.responded).toBe(false);
+
+    const font = await env.dispatchFetch('https://fonts.googleapis.com/css2?family=Creepster');
+    expect(font.responded).toBe(false);
+    expect(env.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('notificationclick focuses an existing same-origin window and posts hml-open-reminder, or opens /?open=<id>', async () => {
+    const env = createSwEnv();
+    const postMessage = vi.fn();
+    const focus = vi.fn(async () => ({ url: `${ORIGIN}/`, postMessage }));
+    env.windows.push({ url: `${ORIGIN}/manor`, focus, postMessage });
+
+    const close1 = vi.fn();
+    await env.dispatchExtendable('notificationclick', {
+      notification: { close: close1, data: { id: 'rem-42' }, tag: 'rem-42' },
+    });
+    expect(close1).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(postMessage).toHaveBeenCalledWith({ type: 'hml-open-reminder', id: 'rem-42' });
+    expect(env.self.clients.openWindow).not.toHaveBeenCalled();
+
+    // When no existing window is open, open /?open=<id>
+    env.windows.length = 0;
+    const close2 = vi.fn();
+    await env.dispatchExtendable('notificationclick', {
+      notification: { close: close2, data: { id: 'rem 99' }, tag: 'rem 99' },
+    });
+    expect(close2).toHaveBeenCalledTimes(1);
+    expect(env.self.clients.openWindow).toHaveBeenCalledWith('/?open=rem%2099');
+  });
+
+  it('netlify.toml sets immutable caching for /assets/* and preserves no-cache for /sw.js', () => {
+    const netlify = readFileSync(resolve(ROOT, 'netlify.toml'), 'utf8');
+    expect(netlify).toMatch(/for = "\/assets\/\*[\s\S]*?Cache-Control = "public, max-age=31536000, immutable"/);
+    expect(netlify).toMatch(/for = "\/sw\.js"[\s\S]*?Cache-Control = "no-cache"/);
+  });
+});
