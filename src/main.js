@@ -35,6 +35,13 @@ import { boardView } from './views/board.js';
 import {
   DUE_GROUPS, dueGroupOf, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
+import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+
+const DISCLOSURE_TRIGGER_SELECTOR = [
+  '[data-action="snooze-menu"][aria-expanded="true"]',
+  '[data-action="snooze-pick"][aria-expanded="true"]',
+  '[data-action="board-menu"][aria-expanded="true"]',
+].join(', ');
 
 const app = document.getElementById('app');
 const reduceMotionMQ = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -685,31 +692,33 @@ function sheet() {
   const recurrence = RECURRENCE.includes(v.recurrence) ? v.recurrence : 'none';
   const e = formErrors;
   return `<div class="scrim" data-action="close-sheet"></div>
-  <form class="sheet" id="summon-form" role="dialog" aria-modal="true" aria-labelledby="sheet-title" novalidate>
-    <h2 id="sheet-title">${r ? 'Reshape the ghost' : 'Summon a ghost'}</h2>
-    <label>Title
-      <input name="title" maxlength="80" required value="${esc(v.title)}" ${e.title ? 'aria-invalid="true" aria-describedby="title-error"' : ''} autocomplete="off">
-      ${e.title ? `<span class="err" id="title-error">${e.title}</span>` : ''}</label>
-    <div class="presets" role="group" aria-label="Quick due times">
-      ${QUICK_PRESETS.map((p) => `<button type="button" class="chip" data-action="due-preset" data-preset="${p}">${QUICK_PRESET_LABELS[p]}</button>`).join('')}
-    </div>
-    <label>Due date and time
-      <input name="dueAt" type="datetime-local" required value="${localInputValue(new Date(v.dueAt).getTime())}" ${e.dueAt ? 'aria-invalid="true" aria-describedby="due-error"' : ''}>
-      ${e.dueAt ? `<span class="err" id="due-error">${e.dueAt}</span>` : ''}</label>
-    <fieldset><legend>Type</legend>
-      <div class="types">${Object.entries(TYPES).map(([k, t]) => `
-        <label class="type"><input type="radio" name="type" value="${k}" ${v.type === k ? 'checked' : ''}>
-          <span class="type-option">${ghostPortrait(k)}<span>${t.label}<small>${t.ghost}</small></span></span></label>`).join('')}</div></fieldset>
-    <label>Recurrence
-      <select name="recurrence">${RECURRENCE.map((k) => `<option value="${k}" ${recurrence === k ? 'selected' : ''}>${RECURRENCE_LABELS[k]}</option>`).join('')}</select></label>
-    <label><span>Note <span class="dim">(optional)</span></span>
-      <textarea name="note" rows="2" maxlength="300">${esc(v.note)}</textarea></label>
-    <div class="form-actions">
-      ${r ? '<button type="button" class="btn danger" data-action="delete">Delete</button>' : ''}
-      <button type="button" class="btn ghosty" data-action="close-sheet">Cancel</button>
-      <button type="submit" class="btn primary">${r ? 'Save' : 'Summon'}</button>
-    </div>
-  </form>`;
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <form id="summon-form" novalidate>
+      <h2 id="sheet-title">${r ? 'Reshape the ghost' : 'Summon a ghost'}</h2>
+      <label>Title
+        <input name="title" maxlength="80" required value="${esc(v.title)}" ${e.title ? 'aria-invalid="true" aria-describedby="title-error"' : ''} autocomplete="off">
+        ${e.title ? `<span class="err" id="title-error">${e.title}</span>` : ''}</label>
+      <div class="presets" role="group" aria-label="Quick due times">
+        ${QUICK_PRESETS.map((p) => `<button type="button" class="chip" data-action="due-preset" data-preset="${p}">${QUICK_PRESET_LABELS[p]}</button>`).join('')}
+      </div>
+      <label>Due date and time
+        <input name="dueAt" type="datetime-local" required value="${localInputValue(new Date(v.dueAt).getTime())}" ${e.dueAt ? 'aria-invalid="true" aria-describedby="due-error"' : ''}>
+        ${e.dueAt ? `<span class="err" id="due-error">${e.dueAt}</span>` : ''}</label>
+      <fieldset><legend>Type</legend>
+        <div class="types">${Object.entries(TYPES).map(([k, t]) => `
+          <label class="type"><input type="radio" name="type" value="${k}" ${v.type === k ? 'checked' : ''}>
+            <span class="type-option">${ghostPortrait(k)}<span>${t.label}<small>${t.ghost}</small></span></span></label>`).join('')}</div></fieldset>
+      <label>Recurrence
+        <select name="recurrence">${RECURRENCE.map((k) => `<option value="${k}" ${recurrence === k ? 'selected' : ''}>${RECURRENCE_LABELS[k]}</option>`).join('')}</select></label>
+      <label><span>Note <span class="dim">(optional)</span></span>
+        <textarea name="note" rows="2" maxlength="300">${esc(v.note)}</textarea></label>
+      <div class="form-actions">
+        ${r ? '<button type="button" class="btn danger" data-action="delete">Delete</button>' : ''}
+        <button type="button" class="btn ghosty" data-action="close-sheet">Cancel</button>
+        <button type="submit" class="btn primary">${r ? 'Save' : 'Summon'}</button>
+      </div>
+    </form>
+  </div>`;
 }
 
 /** Merge or Replace choice for a validated Backup_File, asked before anything is written (1.4). */
@@ -2009,17 +2018,13 @@ app.addEventListener('click', (e) => {
       break;
     case 'exorcise': doExorcise(id); break;
     case 'snooze-menu': {
-      const m = document.getElementById(el.getAttribute('aria-controls'));
-      m.hidden = !m.hidden;
-      el.setAttribute('aria-expanded', String(!m.hidden));
+      toggleDisclosure(el, { root: app });
       break;
     }
     case 'snooze': doSnooze(id, el.dataset.opt); break;
     case 'snooze-pick': { // reveal the Pick a time field in place (6.5)
-      const form = document.getElementById(el.getAttribute('aria-controls'));
-      form.hidden = !form.hidden;
-      el.setAttribute('aria-expanded', String(!form.hidden));
-      if (!form.hidden) form.elements.snoozeAt.focus();
+      const state = toggleDisclosure(el, { root: app });
+      if (state?.open) state.panel.elements.snoozeAt.focus();
       break;
     }
     case 'due-preset': { // Quick_Due_Preset sets the due field; focus stays on the button (6.1, 6.2)
@@ -2034,14 +2039,10 @@ app.addEventListener('click', (e) => {
       // Toggle in place (no render) so focus stays on the button; one menu open at a time.
       const opening = boardMenuId !== id;
       app.querySelectorAll('[data-action="board-menu"][aria-expanded="true"]').forEach((button) => {
-        button.setAttribute('aria-expanded', 'false');
-        document.getElementById(button.getAttribute('aria-controls')).hidden = true;
+        toggleDisclosure(button, { open: false, root: app });
       });
       boardMenuId = opening ? id : null;
-      if (opening) {
-        el.setAttribute('aria-expanded', 'true');
-        document.getElementById(el.getAttribute('aria-controls')).hidden = false;
-      }
+      if (opening) toggleDisclosure(el, { open: true, root: app });
       break;
     }
     case 'board-move': moveBoardCard(id, el.dataset.to); break;
@@ -2201,14 +2202,12 @@ document.addEventListener('keydown', (e) => {
     cancelImport();
     return;
   }
-  if (e.key === 'Escape' && boardMenuId && view === 'board') { // close the Move to menu, focus its button
-    const button = app.querySelector(`[data-action="board-menu"][data-id="${CSS.escape(boardMenuId)}"]`);
-    boardMenuId = null;
-    if (button) {
-      button.setAttribute('aria-expanded', 'false');
-      document.getElementById(button.getAttribute('aria-controls')).hidden = true;
-      button.focus({ preventScroll: true });
-    }
+  if (e.key === 'Escape' && closeActiveDisclosureOnEscape(e, app, {
+    selector: DISCLOSURE_TRIGGER_SELECTOR,
+    onClose: ({ trigger }) => {
+      if (trigger.dataset.action === 'board-menu') boardMenuId = null;
+    },
+  })) {
     return;
   }
   if (e.key === 'n' && canSummonByKey(e)) { // `n` opens the Summon form (6.4)
@@ -2225,15 +2224,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Tab') return;
   const dialog = app.querySelector('[aria-modal="true"]');
   if (!dialog) return;
-  const controls = [...dialog.querySelectorAll('button, input, textarea')].filter(
-    (control) => !control.disabled && control.getClientRects().length
-      && (control.type !== 'radio' || control.checked),
-  );
-  const edge = e.shiftKey ? controls[0] : controls.at(-1);
-  if (document.activeElement === edge || !dialog.contains(document.activeElement)) {
-    e.preventDefault();
-    (e.shiftKey ? controls.at(-1) : controls[0])?.focus();
-  }
+  trapFocusKeydown(e, dialog);
 });
 reduceMotionMQ?.addEventListener?.('change', () => {
   if (editingId || exorcising || gaming) applyPreferences();
