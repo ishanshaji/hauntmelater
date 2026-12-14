@@ -1,7 +1,7 @@
 import './style.css';
 import {
   TYPES, STAGE_NAMES, SNOOZE_OPTIONS, timeStage, hauntLevel, snooze, exorcise,
-  validateReminder, createReminder, epitaph, graveyardStats, formatCountdown,
+  validateReminder, createReminder, epitaph, graveyardStats, formatBanishedDate, formatCountdown,
   SPOOKY_LINES, HOUR, MINUTE,
 } from './logic.js';
 import {
@@ -530,7 +530,7 @@ function graveyardView() {
     ${list.length
       ? `<div class="tombs">${list.map((r) => `<article class="tomb">
           ${tombstoneSvg()}<h3>${esc(r.title)}</h3>
-          <p class="dim">Banished on ${new Date(r.completedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</p>
+          <p class="dim">Banished on ${formatBanishedDate(r.completedAt)}</p>
           <p class="epitaph">${esc(epitaph(r.snoozeCount))}</p>
           <div class="tomb-actions">
             <button class="btn small" data-action="resurrect" data-id="${esc(r.id)}" aria-label="Resurrect ${esc(r.title)}">Resurrect</button>
