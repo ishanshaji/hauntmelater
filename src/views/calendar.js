@@ -1,7 +1,7 @@
 // Calendar_View (Requirement 16). Returns an HTML string; main.js owns state and events.
 // Grid math and bucketing come from the pure module src/calendar.js.
 
-import { dayKey, monthGrid, bucketByDay } from '../calendar.js';
+import { dayKey, monthGrid, bucketByDay, defaultActiveDay } from '../calendar.js';
 import { hauntLevel, STAGE_NAMES } from '../logic.js';
 
 export const VISIBLE_PER_DAY = 3;
@@ -16,10 +16,10 @@ const timeShort = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: 
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-function reminderItem(r, currentTime) {
+function reminderItem(r, currentTime, tabIndex) {
   const level = hauntLevel(r, currentTime);
   const time = timeShort.format(new Date(r.dueAt));
-  return `<li><button type="button" class="cal-item haunt-${level}" data-action="edit" data-id="${esc(r.id)}"
+  return `<li><button type="button" class="cal-item haunt-${level}" data-action="edit" data-id="${esc(r.id)}" tabindex="${tabIndex}"
     aria-label="Edit ${esc(r.title)}, due ${esc(time)}, ${STAGE_NAMES[level]}">
     <span class="cal-time" aria-hidden="true">${esc(time)}</span> <span class="cal-title">${esc(r.title)}</span></button></li>`;
 }
@@ -39,12 +39,17 @@ function tombItem(r) {
  * @param {number} o.month selected month, 0-based
  * @param {boolean} o.showBanished also show Tombstones on their completedAt date (16.6)
  * @param {string|null} o.expandedDay `YYYY-MM-DD` of the Day_Cell whose "+N more" list is open (16.3)
+ * @param {string|null} [o.activeDay] `YYYY-MM-DD` of the active Day_Cell in the roving grid
  */
-export function calendarView({ reminders, now, year, month, showBanished, expandedDay }) {
+export function calendarView({ reminders, now, year, month, showBanished, expandedDay, activeDay = null }) {
   const grid = monthGrid(year, month);
   const activeBuckets = bucketByDay(reminders.filter((r) => r.status === 'active'), grid);
   const tombBuckets = showBanished ? bucketByDay(reminders.filter((r) => r.status === 'done'), grid) : null;
   const todayKey = dayKey(now);
+  const gridKeys = new Set(grid.map(dayKey));
+  const resolvedActiveDay = activeDay && gridKeys.has(activeDay)
+    ? activeDay
+    : defaultActiveDay(grid, year, month, todayKey);
 
   const head = grid.slice(0, 7).map((d) =>
     `<div class="cal-weekday" role="columnheader">${esc(weekdayShort.format(d))}</div>`).join('');
@@ -60,6 +65,9 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
     const shown = expanded ? items : items.slice(0, VISIBLE_PER_DAY);
     const hidden = items.length - shown.length;
     const listId = `cal-list-${key}`;
+    const isActive = key === resolvedActiveDay;
+    const tabIndex = isActive ? '0' : '-1';
+    const focusableCell = !canSummon && shown.length === 0;
 
     const label = [
       dayLong.format(d),
@@ -69,19 +77,25 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
     ].filter(Boolean).join(', ');
 
     const more = hidden > 0
-      ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" aria-expanded="false"
+      ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="false"
           aria-controls="${listId}">+${hidden} more</button>`
       : expanded && items.length > VISIBLE_PER_DAY
-        ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" aria-expanded="true"
+        ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="true"
             aria-controls="${listId}">Show less</button>`
         : '';
 
+    const dateEl = canSummon
+      ? `<button type="button" class="cal-date cal-date-btn" data-action="cal-day" data-day="${key}" tabindex="${tabIndex}"
+          aria-label="${esc(`${label}, summon a ghost`)}"${isToday ? ' aria-current="date"' : ''}>${d.getDate()}</button>`
+      : `<span class="cal-date" aria-hidden="true">${d.getDate()}</span>`;
+
     return `<div class="cal-day${isToday ? ' is-today' : ''}${outside ? ' is-outside' : ''}${canSummon ? ' can-summon' : ''}"
-      role="gridcell" tabindex="0" aria-label="${esc(label)}" data-day="${key}"
-      ${isToday ? 'aria-current="date"' : ''} ${canSummon ? 'data-action="cal-day"' : ''}>
-      <span class="cal-date" aria-hidden="true">${d.getDate()}</span>
+      role="gridcell"${focusableCell ? ` tabindex="${tabIndex}"` : ''}${!canSummon ? ' aria-readonly="true"' : ''}
+      aria-label="${esc(label)}" data-day="${key}"
+      ${isToday && !canSummon ? 'aria-current="date"' : ''} ${canSummon ? 'data-action="cal-day"' : ''}>
+      ${dateEl}
       ${shown.length || tombs.length ? `<ul class="cal-items" id="${listId}">
-        ${shown.map((r) => reminderItem(r, now)).join('')}
+        ${shown.map((r) => reminderItem(r, now, tabIndex)).join('')}
         ${tombs.map(tombItem).join('')}
       </ul>` : ''}
       ${more}
@@ -106,7 +120,7 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
     <div class="cal-options">
       <label class="row"><span>Show banished</span>
         <input class="switch" type="checkbox" role="switch" data-setting="showBanished" ${showBanished ? 'checked' : ''}></label>
-      <p class="dim cal-hint">Select an empty part of a day to summon a ghost. Select a ghost to edit it.</p>
+      <p class="dim cal-hint">Use arrow keys to move between days. Select a day to summon a ghost, or Tab to its ghosts to edit.</p>
     </div>
     <div class="cal-grid" role="grid" aria-labelledby="cal-month">
       <div class="cal-row cal-head" role="row">${head}</div>

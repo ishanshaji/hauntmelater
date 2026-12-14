@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import { dayKey, monthGrid, bucketByDay, newReminderTimeFor } from '../src/calendar.js';
+import {
+  dayKey, monthGrid, bucketByDay, newReminderTimeFor,
+  stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
+} from '../src/calendar.js';
+import { calendarView } from '../src/views/calendar.js';
 
 // Expected local date one calendar day after `d`, compared by y/m/d (DST-safe).
 function nextDayKey(d) {
@@ -134,5 +138,142 @@ describe('newReminderTimeFor', () => {
   it('rolls over to 00:00 the next day when now is in the 23:00 hour', () => {
     const now = at(2026, 5, 10, 23, 15);
     expect(newReminderTimeFor(new Date(2026, 5, 10), now)).toBe(at(2026, 5, 11, 0));
+  });
+});
+
+describe('grid navigation helpers', () => {
+  it('stepCalendarDay steps forward and backward across month, year, and DST boundaries', () => {
+    expect(stepCalendarDay('2026-12-14', 1)).toBe('2026-12-15');
+    expect(stepCalendarDay('2026-12-14', -1)).toBe('2026-12-13');
+    expect(stepCalendarDay('2026-12-14', 7)).toBe('2026-12-21');
+    expect(stepCalendarDay('2026-12-14', -7)).toBe('2026-12-07');
+    expect(stepCalendarDay('2026-12-31', 1)).toBe('2027-01-01');
+    expect(stepCalendarDay('2026-01-01', -1)).toBe('2025-12-31');
+    // US spring-forward and fall-back DST dates
+    expect(stepCalendarDay('2026-03-08', 1)).toBe('2026-03-09');
+    expect(stepCalendarDay('2026-11-01', 1)).toBe('2026-11-02');
+  });
+
+  it('rowBoundaryDay returns Monday for start and Sunday for end', () => {
+    // 2026-12-14 is Monday; 2026-12-20 is Sunday.
+    expect(rowBoundaryDay('2026-12-14', 'start')).toBe('2026-12-14');
+    expect(rowBoundaryDay('2026-12-14', 'end')).toBe('2026-12-20');
+    expect(rowBoundaryDay('2026-12-17', 'start')).toBe('2026-12-14');
+    expect(rowBoundaryDay('2026-12-17', 'end')).toBe('2026-12-20');
+    expect(rowBoundaryDay('2026-12-20', 'start')).toBe('2026-12-14');
+    expect(rowBoundaryDay('2026-12-20', 'end')).toBe('2026-12-20');
+  });
+
+  it('shiftMonthDay clamps to the last day of shorter months and rolls over years', () => {
+    expect(shiftMonthDay('2026-01-31', 1)).toBe('2026-02-28');
+    expect(shiftMonthDay('2024-01-31', 1)).toBe('2024-02-29');
+    expect(shiftMonthDay('2026-03-31', -1)).toBe('2026-02-28');
+    expect(shiftMonthDay('2026-05-31', -1)).toBe('2026-04-30');
+    expect(shiftMonthDay('2026-12-14', 1)).toBe('2027-01-14');
+    expect(shiftMonthDay('2026-01-14', -1)).toBe('2025-12-14');
+  });
+
+  it('defaultActiveDay picks today when visible in grid, otherwise the 1st of the month', () => {
+    const decGrid = monthGrid(2026, 11);
+    expect(defaultActiveDay(decGrid, 2026, 11, '2026-12-14')).toBe('2026-12-14');
+    expect(defaultActiveDay(decGrid, 2026, 11, '2026-06-10')).toBe('2026-12-01');
+  });
+});
+
+describe('calendarView roving tabindex and accessible markup', () => {
+  const nowMs = new Date(2026, 11, 14, 13, 0).getTime();
+  const makeReminder = (id, y, m, d, h) => ({
+    id,
+    title: `Task ${id}`,
+    status: 'active',
+    dueAt: new Date(y, m, d, h, 0).toISOString(),
+    createdAt: new Date(2026, 11, 1, 9, 0).toISOString(),
+    snoozeCount: 0,
+  });
+
+  const sampleReminders = [
+    // Overdue reminder on a past day (Dec 10)
+    makeReminder('past1', 2026, 11, 10, 10),
+    // 5 reminders on today (Dec 14) -> 3 shown + "+2 more"
+    makeReminder('t1', 2026, 11, 14, 13),
+    makeReminder('t2', 2026, 11, 14, 14),
+    makeReminder('t3', 2026, 11, 14, 15),
+    makeReminder('t4', 2026, 11, 14, 16),
+    makeReminder('t5', 2026, 11, 14, 17),
+    // 1 reminder on a future day (Dec 16)
+    makeReminder('f1', 2026, 11, 16, 13),
+  ];
+
+  function extractCells(html) {
+    // Split on each gridcell opening tag; first chunk is header before gridcells.
+    return html.split('<div class="cal-day').slice(1).map((chunk) => `<div class="cal-day${chunk.split('</div>')[0]}</div>`);
+  }
+
+  it('exposes only the active day controls in the Tab order and nests zero buttons inside focusable cells', () => {
+    const html = calendarView({
+      reminders: sampleReminders,
+      now: nowMs,
+      year: 2026,
+      month: 11,
+      showBanished: false,
+      expandedDay: null,
+      activeDay: '2026-12-14',
+    });
+
+    const cells = extractCells(html);
+    expect(cells).toHaveLength(42);
+
+    const cellsWithTab0 = [];
+    for (const cell of cells) {
+      const openTag = cell.slice(0, cell.indexOf('>') + 1);
+      const dayMatch = openTag.match(/data-day="([^"]+)"/);
+      expect(dayMatch).not.toBeNull();
+      const key = dayMatch[1];
+      const cellHasTabindex = /\btabindex="/.test(openTag);
+      const hasButton = /<button\b/.test(cell);
+
+      // Never nest buttons inside a focusable gridcell container.
+      if (cellHasTabindex) {
+        expect(hasButton).toBe(false);
+      }
+
+      if (key === '2026-12-14') {
+        expect(cellHasTabindex).toBe(false);
+        expect(cell).toContain('class="cal-date cal-date-btn"');
+        expect(cell).toMatch(/class="cal-date cal-date-btn"[^>]*tabindex="0"/);
+        expect(cell).toMatch(/class="cal-more"[^>]*tabindex="0"/);
+        // Active day's reminder buttons have tabindex="0"
+        const itemTabs = [...cell.matchAll(/class="cal-item [^"]*"[^>]*tabindex="([^"]+)"/g)].map((m) => m[1]);
+        expect(itemTabs).toEqual(['0', '0', '0']);
+        cellsWithTab0.push(key);
+      } else {
+        // Inactive cells have zero tabindex="0" elements
+        expect(cell).not.toContain('tabindex="0"');
+      }
+    }
+
+    expect(cellsWithTab0).toEqual(['2026-12-14']);
+    expect(html).toContain('Use arrow keys to move between days.');
+  });
+
+  it('makes an active past empty day cell focusable with aria-readonly="true"', () => {
+    const html = calendarView({
+      reminders: sampleReminders,
+      now: nowMs,
+      year: 2026,
+      month: 11,
+      showBanished: false,
+      expandedDay: null,
+      activeDay: '2026-12-08',
+    });
+
+    const cells = extractCells(html);
+    const dec8 = cells.find((c) => c.includes('data-day="2026-12-08"'));
+    const dec9 = cells.find((c) => c.includes('data-day="2026-12-09"'));
+    expect(dec8).toContain('aria-readonly="true"');
+    expect(dec8).toContain('tabindex="0"');
+    expect(dec8).not.toContain('<button');
+    expect(dec9).toContain('aria-readonly="true"');
+    expect(dec9).toContain('tabindex="-1"');
   });
 });
