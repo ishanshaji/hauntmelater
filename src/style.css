@@ -607,20 +607,30 @@ legend { margin-bottom: 4px; }
 .sound-banner[hidden] { display: none; }
 .sound-banner p { margin: 0; }
 
-/* Undo_Toast (Req 4.1, 4.5, 4.6). Sits above the sound banner; the live region itself takes no space. */
-.undo-region {
+/* Undo_Toast (Req 4.1, 4.5, 4.6). Sits above the sound banner; the live regions themselves take no space. */
+.toast-stack {
   position: fixed;
   bottom: 72px;
   left: 50%;
   z-index: 1001;
   transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
   width: max-content;
   max-width: calc(100vw - 24px);
+  pointer-events: none;
 }
+.undo-region, .status-region { max-width: 100%; }
+.undo-region:empty, .status-region:empty { display: none; }
 .undo-toast {
+  pointer-events: auto;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  max-width: 100%;
   padding: 8px 8px 8px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -630,7 +640,9 @@ legend { margin-bottom: 4px; }
   box-shadow: 0 8px 24px rgb(0 0 0 / .45);
   animation: toast-in .25s ease-out;
 }
-.undo-toast p { margin: 0; overflow-wrap: anywhere; }
+.status-toast { padding: 10px 16px; }
+.undo-toast p { flex: 1 1 auto; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.undo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 0 auto; }
 @keyframes toast-in { from { opacity: 0; translate: 0 12px; } }
 :root[data-gentle="1"] .undo-toast { animation: none; }
 @media (prefers-reduced-motion: reduce) { .undo-toast { animation: none; } }

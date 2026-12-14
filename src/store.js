@@ -16,6 +16,7 @@ export const defaultSettings = {
   ritualMode: false,
   ritualGame: 'banish',
   showBanished: false,
+  keepUndoOpen: false,
   bestScores: { banish: 0, typing: 0, memory: null },
 };
 

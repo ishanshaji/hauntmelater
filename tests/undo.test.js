@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { snapshot, restore, resurrectDraft } from '../src/undo.js';
+import { snapshot, restore, resurrectDraft, undoTimeoutMs, DEFAULT_UNDO_MS } from '../src/undo.js';
 
 const HOUR = 3600 * 1000;
 
@@ -113,5 +113,22 @@ describe('resurrectDraft', () => {
     expect(draft).not.toHaveProperty('id');
     expect(draft).not.toHaveProperty('status');
     expect(draft.dueAt).not.toBe(sampleReminders()[1].dueAt);
+  });
+});
+
+describe('undoTimeoutMs', () => {
+  it('returns null when keepUndoOpen is enabled', () => {
+    expect(undoTimeoutMs({ keepUndoOpen: true })).toBeNull();
+  });
+
+  it('returns 8000 when keepUndoOpen is disabled', () => {
+    expect(undoTimeoutMs({ keepUndoOpen: false })).toBe(DEFAULT_UNDO_MS);
+    expect(DEFAULT_UNDO_MS).toBe(8000);
+  });
+
+  it('defaults to 8000 when keepUndoOpen or settings are missing', () => {
+    expect(undoTimeoutMs({})).toBe(8000);
+    expect(undoTimeoutMs(undefined)).toBe(8000);
+    expect(undoTimeoutMs(null)).toBe(8000);
   });
 });
