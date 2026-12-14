@@ -227,7 +227,7 @@ function pageEditor(pages, page, reminders, now) {
     </div>
     ${crumbs(byId, page)}
     <div class="pg-move">${moveControl(pages, page, byId, childrenByParent)}<span class="err" id="pg-move-error" hidden></span></div>
-    <h1 id="view-title" tabindex="-1" class="sr-only">Grimoire page</h1>
+    <h1 id="view-title" tabindex="-1" class="sr-only">${esc(page.title?.trim() || 'Grimoire page')}</h1>
     <div class="pg-head">
       <span class="pg-icon-current" aria-hidden="true">${esc(page.icon)}</span>
       <label class="pg-title-label"><span class="sr-only">Page title</span>
