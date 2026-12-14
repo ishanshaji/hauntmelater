@@ -20,6 +20,7 @@ import { viewFromHash, hashFor } from './router.js';
 import { newReminderTimeFor } from './calendar.js';
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
 import { calendarView } from './views/calendar.js';
+import { ghostGallery } from './views/home.js';
 import { playBanish, playTyping, playMemory } from './views/games.js';
 import { ARCADE_GAMES, normalizeBestScores, recordBest, bestLabel } from './arcade.js';
 import {
@@ -502,12 +503,7 @@ function homeView() {
       <span class="section-detail">Choose one to start a reminder.</span>
     </div>
     <div class="gallery">
-      ${Object.entries(TYPES).map(([type, t]) => `<button class="gallery-card" data-action="new" data-type="${type}"
-        aria-label="Summon ${t.ghost}, ${t.label}">
-        <span class="gallery-art">${ghostPortrait(type)}</span>
-        <span class="gallery-caption"><span><small>${t.label}</small><strong>${t.ghost}</strong></span>
-          <span class="gallery-arrow" aria-hidden="true">→</span></span>
-      </button>`).join('')}
+      ${ghostGallery(TYPES)}
     </div>
   </section>`;
 }
@@ -1062,7 +1058,7 @@ function closeSheet() {
     ? `[data-action="edit"][data-id="${CSS.escape(editingId ?? '')}"]`
     : block ? `.pg-blocks .pg-ghost[data-block="${block}"], [data-action="pg-summon"][data-block="${block}"]`
     : summonDraft ? `[data-action="resurrect"][data-id="${CSS.escape(summonDraft.fromId)}"]`
-      : summonAt ? `.cal-day[data-day="${CSS.escape(summonAt.day)}"]`
+      : summonAt ? `button.cal-date[data-day="${CSS.escape(summonAt.day)}"]`
         : summonType ? `.gallery-card[data-type="${summonType}"]` : '#main-summon';
   editingId = null;
   summonType = null;
@@ -2089,15 +2085,6 @@ app.addEventListener('change', (e) => {
   app.querySelectorAll('[data-setting]').forEach((control) => {
     if (control.dataset.setting === key) control.checked = settings[key];
   });
-});
-
-// Keyboard: Enter or Space on a focused Day_Cell (not on a control inside it) acts like selecting its empty area (16.4).
-app.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
-  const cell = e.target;
-  if (!cell.matches?.('.cal-day[data-action="cal-day"]')) return;
-  e.preventDefault();
-  summonOnDay(cell.dataset.day);
 });
 
 app.addEventListener('submit', (e) => {
