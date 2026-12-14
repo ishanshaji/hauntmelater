@@ -16,7 +16,7 @@ import { planCue, pendingSoundStages, cueVolume, STAGE_CLIPS, maxHauntLevel, amb
 import { showReminderNotification, onNotificationOpen } from './notify.js';
 import { hideOverlay, overlayTargets } from './overlay.js';
 import { snapshot, restore, resurrectDraft } from './undo.js';
-import { viewFromHash, hashFor } from './router.js';
+import { viewFromHash, hashFor, titleFor } from './router.js';
 import {
   dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
 } from './calendar.js';
@@ -836,8 +836,18 @@ function applyPreferences() {
   sounds.music(wantMusic());
 }
 
+function syncTitle() {
+  const page = view === 'pages' ? openPage() : null;
+  document.title = titleFor({
+    onboarded: settings.onboarded,
+    view,
+    pageTitle: page?.title ?? null,
+  });
+}
+
 function render() {
   applyPreferences();
+  syncTitle();
   if (!settings.onboarded) {
     app.innerHTML = onboarding();
     return;
@@ -850,6 +860,7 @@ function render() {
   const haunting = overlay();
   app.innerHTML = `
     <div class="app-frame" ${editingId || haunting || importChoice ? 'inert' : ''}>
+      <a class="skip-link" href="#main-content">Skip to main content</a>
       <aside class="sidebar">
         <div class="sidebar-brand">${brand()}</div>
         <nav aria-label="Main">${tabs.map(([key, label, symbol]) =>
@@ -862,7 +873,7 @@ function render() {
         <span class="today">${dateLabel.format(now())}</span>
         <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
       </header>
-      <main class="canvas" data-view="${view}">${main}</main>
+      <main id="main-content" class="canvas" tabindex="-1" data-view="${view}">${main}</main>
     </div>
     <div id="sheet-root">${sheet()}${importDialog()}</div>
     <div id="overlay-root">${haunting}</div>`;
@@ -1771,7 +1782,12 @@ app.addEventListener('input', (e) => {
   if (el.matches('.pg-text')) onBlockInput(el);
   else if (el.id === 'pg-title') {
     const title = checkTitle(el);
-    if (title !== null) updateOpenPage((p) => ({ ...p, title }));
+    if (title !== null) {
+      updateOpenPage((p) => ({ ...p, title }));
+      syncTitle();
+      const heading = app.querySelector('#view-title');
+      if (heading) heading.textContent = title;
+    }
   }
 });
 
@@ -1860,8 +1876,12 @@ app.addEventListener('focusout', (e) => {
   const el = e.target;
   if (!el.closest?.('.pg-editor')) return;
   if (el.id === 'pg-title' && checkTitle(el) === null) {
-    el.value = openPage()?.title ?? DEFAULT_PAGE_TITLE; // an empty title reverts to the last valid one
+    const restored = openPage()?.title ?? DEFAULT_PAGE_TITLE;
+    el.value = restored; // an empty title reverts to the last valid one
     checkTitle(el);
+    syncTitle();
+    const heading = app.querySelector('#view-title');
+    if (heading) heading.textContent = restored;
   }
   flushPageSave();
 });
@@ -1873,6 +1893,14 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 
 app.addEventListener('click', (e) => {
   if (wantMusic()) sounds.music(true); // first gesture unlocks autoplay
+  const skip = e.target.closest('.skip-link');
+  if (skip) {
+    e.preventDefault();
+    const target = app.querySelector('#main-content');
+    target?.focus();
+    target?.scrollIntoView?.({ block: 'start' });
+    return;
+  }
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const { action, id } = el.dataset;
