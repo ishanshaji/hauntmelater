@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
 import {
   DUE_GROUPS,
+  dayBoundaries,
   dueGroupOf,
   groupByDue,
   filterReminders,
@@ -86,6 +87,42 @@ describe('dueGroupOf boundaries', () => {
 
   it('invalid or missing due times are Later', () => {
     expect(dueGroupOf(NaN, now)).toBe('Later');
+  });
+
+  it('dueGroupOf(ms, now, dayBoundaries(now)) matches dueGroupOf(ms, now) across midnight, weekend, and DST', () => {
+    const timestamps = [
+      local(2026, 3, 7, 23, 59, 59, 999),  // night before US spring-forward DST
+      local(2026, 3, 8, 1, 30),            // spring-forward DST morning (Sunday)
+      local(2026, 3, 8, 23, 59, 59, 999),  // spring-forward midnight boundary
+      local(2026, 10, 31, 23, 59, 59, 999), // Saturday before fall-back DST
+      local(2026, 11, 1, 1, 30),           // fall-back DST morning (Sunday)
+      local(2026, 6, 3, 0, 0, 0, 0),       // Wednesday local midnight
+      local(2026, 6, 6, 12, 0),            // Saturday
+      local(2026, 6, 7, 23, 59, 59, 999),  // Sunday end of week
+      local(2026, 12, 31, 23, 59, 59, 999), // year boundary
+    ];
+    for (const t of timestamps) {
+      const bounds = dayBoundaries(t);
+      const offsets = [-1, 0, 1, 3600_000, DAY - 1, DAY, DAY + 1, 2 * DAY, 4 * DAY, 7 * DAY, 10 * DAY, NaN];
+      for (const offset of offsets) {
+        const ms = Number.isFinite(offset) ? t + offset : NaN;
+        expect(dueGroupOf(ms, t, bounds)).toBe(dueGroupOf(ms, t));
+      }
+    }
+  });
+
+  it('dueGroupOf with dayBoundaries matches default for arbitrary timestamps', () => {
+    fc.assert(
+      fc.property(
+        nowArb,
+        fc.oneof(fc.integer({ min: -10 * DAY, max: 14 * DAY }), fc.constant(NaN)),
+        (t, offset) => {
+          const ms = Number.isFinite(offset) ? t + offset : NaN;
+          expect(dueGroupOf(ms, t, dayBoundaries(t))).toBe(dueGroupOf(ms, t));
+        },
+      ),
+      { numRuns: 300 },
+    );
   });
 });
 
