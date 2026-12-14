@@ -37,7 +37,7 @@ describe('Grimoire semantic view primitives', () => {
     };
     const html = pagesView({ pages: [page], openPageId: 'p1' });
 
-    expect(html).toContain('<h1 id="view-title" tabindex="-1" class="sr-only">Grimoire page</h1>');
+    expect(html).toContain('<h1 id="view-title" tabindex="-1" class="sr-only">Untitled grimoire</h1>');
     expect(html).toContain('<h2 class="pg-heading"><span class="pg-text" id="pg-text-h1"');
     expect(html).not.toContain('aria-label="Done"');
     expect(html).toContain(
