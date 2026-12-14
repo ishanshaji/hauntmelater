@@ -1,8 +1,7 @@
 import './style.css';
 import {
   TYPES, STAGE_NAMES, SNOOZE_OPTIONS, timeStage, hauntLevel, snooze, exorcise,
-  validateReminder, createReminder, epitaph, graveyardStats, formatBanishedDate, formatCountdown,
-  SPOOKY_LINES, HOUR, MINUTE,
+  validateReminder, createReminder, epitaph, graveyardStats, formatBanishedDate, formatCountdown, SPOOKY_LINES, HOUR, MINUTE, canTriggerSummonKey,
 } from './logic.js';
 import {
   loadReminders, saveReminders, loadPages, savePages, loadSettings, saveSettings, clearAll, newId,
@@ -229,6 +228,7 @@ function importedSettings(s) {
     masterVolume: Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : defaultSettings.masterVolume,
     ritualGame: s.ritualGame === 'typing' ? 'typing' : 'banish',
     bestScores: normalizeBestScores(s.bestScores),
+    shortcutsOn: s.shortcutsOn !== false,
     onboarded: true, // the user is already inside the house
   };
 }
@@ -737,6 +737,8 @@ function settingsView() {
         </div>
         <label class="row"><span><strong>Haunted music</strong><br><span class="dim">Looping ambience. Off in Gentle mode.</span></span>
           ${settingSwitch('musicOn')}</label>
+        <label class="row"><span><strong>Single-key shortcuts</strong><br><span class="dim">Press n to summon a ghost, or 1 to 9 in Banish.</span></span>
+          ${settingSwitch('shortcutsOn')}</label>
         <div class="row"><span><strong>Notifications</strong><br><span class="dim">Status: ${perm}. They fire while the app is open.</span><br><span class="dim">Closed the app? Add a ghost to your calendar and it still finds you.</span></span>
           ${perm === 'default' ? '<button class="btn small" data-action="ask-notify">Allow</button>' : ''}</div>
         <label class="row"><span><strong>Keep undo notices open</strong><br><span class="dim">Undo notices stay on screen until you choose Undo, Dismiss, or press Escape.</span></span>
@@ -1255,6 +1257,7 @@ async function runRitualGame(reminder, { title, game: choice = settings.ritualGa
         seed: Date.now(),
         sound: gameSound,
         title: title ?? `Banish ${ghost}`,
+        shortcutsOn: settings.shortcutsOn,
       });
     app.inert = true; // after the dialog took focus, so the opener is remembered
     const { result } = await game;
@@ -1279,7 +1282,7 @@ async function runArcadeGame(game) {
       ? playTyping({ ...opts, practice: true, heading: 'Practice the incantation' })
       : game === 'memory'
         ? playMemory({ ...opts, seed: Date.now(), title: 'Match the ghosts' })
-        : playBanish({ ...opts, practice: true, seed: Date.now(), title: 'Banish practice' });
+        : playBanish({ ...opts, practice: true, seed: Date.now(), title: 'Banish practice', shortcutsOn: settings.shortcutsOn });
     app.inert = true; // after the dialog took focus, so the Play button is remembered as opener
     outcome = await play;
   } finally {
@@ -2281,13 +2284,16 @@ app.addEventListener('submit', (e) => {
   submitForm(e.target);
 });
 
-/** `n` only summons with no modifier, no open dialog or overlay, and focus outside a text field (6.4). */
+/** `n` only summons when shortcuts are on, with no modifier, no open dialog or overlay, and focus outside a text field (6.4). */
 function canSummonByKey(e) {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return false;
-  if (!settings.onboarded || editingId || exorcising || gaming) return false;
-  if (document.querySelector('[aria-modal="true"], .overlay, .game-layer, dialog[open]')) return false;
-  const el = document.activeElement;
-  return !el?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+  if (!settings.shortcutsOn) return false;
+  return canTriggerSummonKey(e, {
+    shortcutsOn: settings.shortcutsOn,
+    onboarded: settings.onboarded,
+    busy: Boolean(editingId || exorcising || gaming),
+    hasModal: Boolean(document.querySelector('[aria-modal="true"], .overlay, .game-layer, dialog[open]')),
+    inEditable: Boolean(document.activeElement?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')),
+  });
 }
 
 document.addEventListener('keydown', (e) => {

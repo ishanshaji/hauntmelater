@@ -150,3 +150,13 @@ export function pendingNotifications(reminder, now) {
   const stage = timeStage(reminder.dueAt, now);
   return [2, 3].filter((s) => stage >= s && !reminder.notifiedStages.includes(s));
 }
+
+/** Pure predicate for the global `n` summon shortcut (6.4, WCAG 2.1.4). */
+export function canTriggerSummonKey(event, {
+  shortcutsOn = true, onboarded = false, busy = false, hasModal = false, inEditable = false,
+} = {}) {
+  if (!shortcutsOn) return false;
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat || event.isComposing) return false;
+  if (!onboarded || busy || hasModal || inEditable) return false;
+  return true;
+}
