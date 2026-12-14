@@ -84,6 +84,19 @@ function cueFor(gentle, sound) {
 }
 
 /**
+ * Shared semantic game stats bar for Haunted Arcade dialogs.
+ * Exposed to assistive tech for on-demand inspection without live-region spam.
+ */
+export function renderGameStats(items) {
+  return `<dl class="game-stats" aria-label="Game status">${items.map(({ label, ref, value, suffix = '' }) => `
+    <div class="game-stat">
+      <dt>${escapeHtml(label)}</dt>
+      <dd><strong data-ref="${escapeHtml(ref)}">${escapeHtml(value)}</strong>${escapeHtml(suffix)}</dd>
+    </div>`).join('')}
+  </dl>`;
+}
+
+/**
  * Opens the Banish_Game dialog (20.1–20.3, 20.8).
  * Resolves to { result: 'win' | 'loss' | 'skip', score } once the dialog closes.
  *
@@ -138,11 +151,11 @@ export function playBanish({ hauntLevel = 0, practice = false, gentle = false, s
           <h2 id="banish-title" tabindex="-1">${escapeHtml(title ?? 'Banish the ghosts')}</h2>
           <p id="banish-help" class="dim">Tap each ghost or press its number, 1 to 9. Banish ${target} to win.</p>
         </header>
-        <div class="game-stats" aria-hidden="true">
-          <span>Hits <strong data-ref="hits">0</strong> / ${target}</span>
-          <span>Misses <strong data-ref="misses">0</strong></span>
-          <span>Time <strong data-ref="time">${Math.ceil(duration / 1000)}</strong>s</span>
-        </div>
+        ${renderGameStats([
+          { label: 'Hits', ref: 'hits', value: 0, suffix: ` / ${target}` },
+          { label: 'Misses', ref: 'misses', value: 0 },
+          { label: 'Time', ref: 'time', value: Math.ceil(duration / 1000), suffix: 's' },
+        ])}
         <p class="sr-only" role="status" aria-live="polite" data-ref="live"></p>
         <div class="banish-grid" role="group" aria-label="Haunted grid">
           ${Array.from({ length: GRID_CELLS }, (_, i) => `
@@ -299,14 +312,14 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
           <h2 id="typing-title" tabindex="-1">${escapeHtml(heading ?? 'Speak the incantation')}</h2>
           <p id="typing-help" class="dim">Type the incantation before time runs out. Case and extra spaces don't matter.</p>
         </header>
-        <div class="game-stats" aria-hidden="true">
-          <span>Correct <strong data-ref="count">0</strong> / ${incantation.length}</span>
-          <span>Time <strong data-ref="time">${totalSeconds}</strong>s</span>
-        </div>
-        <p class="incantation" aria-hidden="true"><span class="incant-done" data-ref="done-text"></span><span class="incant-rest" data-ref="rest-text">${escapeHtml(incantation)}</span></p>
+        ${renderGameStats([
+          { label: 'Correct', ref: 'count', value: 0, suffix: ` / ${incantation.length}` },
+          { label: 'Time', ref: 'time', value: totalSeconds, suffix: 's' },
+        ])}
+        <p class="incantation" id="typing-incantation"><span class="sr-only">Completed: </span><span class="incant-done" data-ref="done-text"></span><span class="sr-only"> Remaining: </span><span class="incant-rest" data-ref="rest-text">${escapeHtml(incantation)}</span></p>
         <label class="typing-field">
           <span class="sr-only">Type the incantation: ${escapeHtml(incantation)}</span>
-          <input type="text" data-ref="input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+          <input type="text" data-ref="input" aria-describedby="typing-help typing-incantation" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
         </label>
         <p class="sr-only" role="status" aria-live="polite" data-ref="live"></p>
         <div class="game-result" data-ref="result" hidden></div>
@@ -460,10 +473,10 @@ export function playMemory({ seed = Date.now(), gentle = false, sound, title } =
           <h2 id="memory-title" tabindex="-1">${escapeHtml(title ?? 'Match the ghosts')}</h2>
           <p id="memory-help" class="dim">Turn over two cards at a time. Find all ${pairs} pairs of ghosts.</p>
         </header>
-        <div class="game-stats" aria-hidden="true">
-          <span>Pairs <strong data-ref="pairs">0</strong> / ${pairs}</span>
-          <span>Turns <strong data-ref="turns">0</strong></span>
-        </div>
+        ${renderGameStats([
+          { label: 'Pairs', ref: 'pairs', value: 0, suffix: ` / ${pairs}` },
+          { label: 'Turns', ref: 'turns', value: 0 },
+        ])}
         <p class="sr-only" role="status" aria-live="polite" data-ref="live"></p>
         <div class="memory-grid" role="group" aria-label="Face-down cards">
           ${deck.map((card, i) => `
@@ -532,12 +545,12 @@ export function playMemory({ seed = Date.now(), gentle = false, sound, title } =
         updateStats();
         if (isSolved(matched, deck)) { finish(); return; }
         cue('hit');
-        announce(`Match, ${ghostName(deck[a].type)}. ${matched.size / 2} of ${pairs} pairs.`);
+        announce(`Match, ${ghostName(deck[a].type)}. ${matched.size / 2} of ${pairs} pairs. ${turns} ${turns === 1 ? 'turn' : 'turns'}.`);
         return;
       }
       updateStats();
       cue('miss');
-      announce(`${ghostName(deck[b].type)}. No match. The cards turn back.`);
+      announce(`${ghostName(deck[b].type)}. No match. ${turns} ${turns === 1 ? 'turn' : 'turns'}. The cards turn back.`);
       locked = true;
       root.querySelector('.memory-grid').setAttribute('aria-busy', 'true');
       flipTimer = setTimeout(() => {
