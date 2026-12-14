@@ -239,8 +239,7 @@ describe('calendarView roving tabindex and accessible markup', () => {
 
       if (key === '2026-12-14') {
         expect(cellHasTabindex).toBe(false);
-        expect(cell).toContain('class="cal-date cal-date-btn"');
-        expect(cell).toMatch(/class="cal-date cal-date-btn"[^>]*tabindex="0"/);
+        expect(cell).toMatch(/<button\b[^>]*class="cal-date"[^>]*tabindex="0"/);
         expect(cell).toMatch(/class="cal-more"[^>]*tabindex="0"/);
         // Active day's reminder buttons have tabindex="0"
         const itemTabs = [...cell.matchAll(/class="cal-item [^"]*"[^>]*tabindex="([^"]+)"/g)].map((m) => m[1]);
@@ -256,7 +255,7 @@ describe('calendarView roving tabindex and accessible markup', () => {
     expect(html).toContain('Use arrow keys to move between days.');
   });
 
-  it('makes an active past empty day cell focusable with aria-readonly="true"', () => {
+  it('makes an active past empty day focusable via its date label with aria-readonly="true" on the cell', () => {
     const html = calendarView({
       reminders: sampleReminders,
       now: nowMs,
@@ -271,9 +270,10 @@ describe('calendarView roving tabindex and accessible markup', () => {
     const dec8 = cells.find((c) => c.includes('data-day="2026-12-08"'));
     const dec9 = cells.find((c) => c.includes('data-day="2026-12-09"'));
     expect(dec8).toContain('aria-readonly="true"');
-    expect(dec8).toContain('tabindex="0"');
+    expect(dec8).toContain('<span class="cal-date" tabindex="0">');
     expect(dec8).not.toContain('<button');
     expect(dec9).toContain('aria-readonly="true"');
-    expect(dec9).toContain('tabindex="-1"');
+    expect(dec9).not.toContain('tabindex="0"');
+    expect(dec9).not.toContain('<button');
   });
 });
