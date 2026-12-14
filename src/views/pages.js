@@ -8,7 +8,7 @@
 //   input.pg-check[data-block]        todo checkbox
 //   [data-action=pg-move|pg-del-block|pg-summon] block controls (pg-summon on todo blocks only)
 
-import { PAGE_ICONS, breadcrumb, canMovePage, ghostBlockState } from '../pages.js';
+import { PAGE_ICONS, indexPages, descendantsFromIndex, breadcrumbFromMap, ghostBlockState } from '../pages.js';
 import { TYPES } from '../logic.js';
 import { ghostPortrait } from '../ghosts.js';
 
@@ -32,22 +32,24 @@ const edited = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeri
 const newestFirst = (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-/** Children of `id`, newest first. */
-const childrenOf = (pages, id) => pages.filter((p) => p.parentId === id).sort(newestFirst);
+/** Children of `id` from the index, newest first. */
+const sortedChildren = (childrenByParent, id) => {
+  const kids = childrenByParent.get(id);
+  return kids ? [...kids].sort(newestFirst) : [];
+};
 
 /**
  * Pages shown at the top of the tree (14.2): no parent, newest first. A page whose parent is
  * missing from stored data also shows here, so it never becomes unreachable.
  */
-function rootPages(pages) {
-  const ids = new Set(pages.map((p) => p.id));
-  return pages.filter((p) => p.parentId == null || !ids.has(p.parentId)).sort(newestFirst);
+function rootPages(pages, byId) {
+  return pages.filter((p) => p.parentId == null || !byId.has(p.parentId)).sort(newestFirst);
 }
 
 /** One tree row plus, when expanded, its children. `seen` stops a cycle in stored data from looping. */
-function treeItem(pages, p, expanded, seen) {
+function treeItem(childrenByParent, p, expanded, seen) {
   seen.add(p.id);
-  const kids = childrenOf(pages, p.id).filter((c) => !seen.has(c.id));
+  const kids = sortedChildren(childrenByParent, p.id).filter((c) => !seen.has(c.id));
   const count = p.blocks?.length ?? 0;
   const when = new Date(p.updatedAt);
   const id = esc(p.id);
@@ -57,7 +59,7 @@ function treeItem(pages, p, expanded, seen) {
         aria-controls="pg-sub-${id}" aria-label="${open ? 'Hide' : 'Show'} ${plural(kids.length, 'sub-page', 'sub-pages')} of ${esc(p.title)}"><span aria-hidden="true">▸</span></button>`
     : '<span class="pg-toggle-space" aria-hidden="true"></span>';
   const sub = open
-    ? `<ul class="pg-list pg-sublist" id="pg-sub-${id}">${kids.map((c) => treeItem(pages, c, expanded, seen)).join('')}</ul>`
+    ? `<ul class="pg-list pg-sublist" id="pg-sub-${id}">${kids.map((c) => treeItem(childrenByParent, c, expanded, seen)).join('')}</ul>`
     : '';
   return `<li><div class="pg-row">${toggle}<button type="button" class="pg-item" data-action="pg-open" data-page="${id}">
       <span class="pg-item-icon" aria-hidden="true">${esc(p.icon)}</span>
@@ -67,9 +69,10 @@ function treeItem(pages, p, expanded, seen) {
 }
 
 function pagesList(pages, expanded) {
-  const list = rootPages(pages);
+  const { byId, childrenByParent } = indexPages(pages);
+  const list = rootPages(pages, byId);
   const seen = new Set();
-  const items = list.map((p) => treeItem(pages, p, expanded, seen)).join('');
+  const items = list.map((p) => treeItem(childrenByParent, p, expanded, seen)).join('');
   return `<div class="pages">
     <div class="pg-header">
       <div><h1 id="view-title" tabindex="-1">Grimoire</h1>
@@ -83,8 +86,8 @@ function pagesList(pages, expanded) {
 }
 
 /** Breadcrumb from the top-level page down to the open page (14.3). */
-function crumbs(pages, page) {
-  const trail = breadcrumb(pages, page.id);
+function crumbs(byId, page) {
+  const trail = breadcrumbFromMap(byId, page.id);
   const items = trail.map((p, i) => (i === trail.length - 1
     ? `<li><span aria-current="page">${esc(p.icon)} ${esc(p.title)}</span></li>`
     : `<li><button type="button" class="pg-crumb" data-action="pg-open" data-page="${esc(p.id)}">${esc(p.icon)} ${esc(p.title)}</button></li>`)).join('');
@@ -93,11 +96,42 @@ function crumbs(pages, page) {
 }
 
 /** Move under select (14.4): only parents accepted by canMovePage, plus Top level. */
-function moveControl(pages, page) {
-  const path = (p) => breadcrumb(pages, p.id).map((q) => q.title).join(' / ');
+function moveControl(pages, page, byId, childrenByParent) {
+  const blocked = new Set([page.id, ...descendantsFromIndex(childrenByParent, page.id)]);
+  const pathCache = new Map();
+  const pathOf = (id) => {
+    const cached = pathCache.get(id);
+    if (cached !== undefined) return cached;
+    const chain = [];
+    const seen = new Set();
+    let cur = byId.get(id);
+    let label;
+    let cyclic = false;
+    while (cur) {
+      const hit = pathCache.get(cur.id);
+      if (hit !== undefined) {
+        label = hit;
+        break;
+      }
+      if (seen.has(cur.id)) {
+        cyclic = true;
+        break;
+      }
+      seen.add(cur.id);
+      chain.push(cur);
+      cur = cur.parentId == null ? undefined : byId.get(cur.parentId);
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const node = chain[i];
+      const title = node.title ?? '';
+      label = label === undefined ? `${title}` : `${label} / ${title}`;
+      if (!cyclic) pathCache.set(node.id, label);
+    }
+    return label ?? '';
+  };
   const options = pages
-    .filter((p) => p.id !== page.id && canMovePage(pages, page.id, p.id))
-    .map((p) => ({ id: p.id, label: path(p) }))
+    .filter((p) => !blocked.has(p.id))
+    .map((p) => ({ id: p.id, label: pathOf(p.id) }))
     .sort((a, b) => a.label.localeCompare(b.label));
   const current = page.parentId ?? '';
   return `<label class="pg-parent-label"><span class="meta">Move under</span>
@@ -108,8 +142,8 @@ function moveControl(pages, page) {
 }
 
 /** Links to child pages and the Add sub-page button (14.1). */
-function subPages(pages, page) {
-  const kids = childrenOf(pages, page.id);
+function subPages(childrenByParent, page) {
+  const kids = sortedChildren(childrenByParent, page.id);
   return `<section class="pg-subpages" aria-labelledby="pg-sub-title">
     <h2 id="pg-sub-title" class="pg-sub-title">Sub-pages</h2>
     ${kids.length
@@ -182,6 +216,7 @@ function blockBody(b, only, reminders, now) {
 }
 
 function pageEditor(pages, page, reminders, now) {
+  const { byId, childrenByParent } = indexPages(pages);
   const blocks = page.blocks ?? [];
   const only = blocks.length === 1;
   return `<div class="pages pg-editor" data-page="${esc(page.id)}">
@@ -190,8 +225,8 @@ function pageEditor(pages, page, reminders, now) {
       <span class="pg-status meta" id="pg-status"></span>
       <button type="button" class="btn small danger" data-action="pg-delete">Delete page</button>
     </div>
-    ${crumbs(pages, page)}
-    <div class="pg-move">${moveControl(pages, page)}<span class="err" id="pg-move-error" hidden></span></div>
+    ${crumbs(byId, page)}
+    <div class="pg-move">${moveControl(pages, page, byId, childrenByParent)}<span class="err" id="pg-move-error" hidden></span></div>
     <h1 id="view-title" tabindex="-1" class="sr-only">Grimoire page</h1>
     <div class="pg-head">
       <span class="pg-icon-current" aria-hidden="true">${esc(page.icon)}</span>
@@ -211,7 +246,7 @@ function pageEditor(pages, page, reminders, now) {
     </div>
     <button type="button" class="btn small ghosty pg-add" data-action="pg-add-block"><span class="plus" aria-hidden="true">+</span> Add block</button>
     <p class="pg-hint meta">Enter adds a block, Backspace on an empty block removes it, Alt+↑/↓ moves it.</p>
-    ${subPages(pages, page)}
+    ${subPages(childrenByParent, page)}
   </div>`;
 }
 
