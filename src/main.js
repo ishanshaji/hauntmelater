@@ -17,7 +17,9 @@ import { showReminderNotification, onNotificationOpen } from './notify.js';
 import { hideOverlay, overlayTargets } from './overlay.js';
 import { snapshot, restore, resurrectDraft } from './undo.js';
 import { viewFromHash, hashFor } from './router.js';
-import { newReminderTimeFor } from './calendar.js';
+import {
+  dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
+} from './calendar.js';
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
 import { calendarView } from './views/calendar.js';
 import { ghostGallery } from './views/home.js';
@@ -67,6 +69,7 @@ let summonAt = null; // { day, dueAt } when the Summon form was opened from a Ca
 let summonBlock = null; // { pageId, blockId, title } when Summon was opened by Summon as ghost (23.2)
 let calMonth = null; // { year, month } shown in the Calendar_View; null means the current month
 let calExpanded = null; // YYYY-MM-DD of the Day_Cell whose "+N more" list is open (16.3)
+let calActiveDay = null; // YYYY-MM-DD of the active Day_Cell for roving tabindex
 let timeOffset = 0; // demo time travel (ms), in memory only
 let lastSig = '';
 let formErrors = {};
@@ -539,9 +542,34 @@ function graveyardView() {
 function renderCalendar() {
   const today = new Date(now());
   const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+  const grid = monthGrid(year, month);
+  const activeDay = calActiveDay && grid.some((d) => dayKey(d) === calActiveDay)
+    ? calActiveDay
+    : defaultActiveDay(grid, year, month, dayKey(today));
+  calActiveDay = activeDay;
   return calendarView({
-    reminders, now: now(), year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded,
+    reminders, now: now(), year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded, activeDay,
   });
+}
+
+function focusCalendarDay(key) {
+  const cell = app.querySelector(`.cal-day[data-day="${CSS.escape(key)}"]`);
+  if (!cell) return;
+  cell.querySelector('button.cal-date, button.cal-item, .cal-date[tabindex]')
+    ?.focus({ preventScroll: true });
+}
+
+function moveCalendarActiveDay(nextKey) {
+  const [y, m] = nextKey.split('-').map(Number);
+  const today = new Date(now());
+  const cur = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+  if (y !== cur.year || (m - 1) !== cur.month) {
+    calMonth = { year: y, month: m - 1 };
+    calExpanded = null;
+  }
+  calActiveDay = nextKey;
+  render();
+  focusCalendarDay(nextKey);
 }
 
 /** Previous/Next step the shown month by `delta`; Today (delta null) returns to the current month (16.1). */
@@ -551,6 +579,7 @@ function moveCalendar(delta, focusSelector) {
   const d = delta === null ? today : new Date(base.year, base.month + delta, 1);
   calMonth = { year: d.getFullYear(), month: d.getMonth() };
   calExpanded = null;
+  calActiveDay = delta === null ? dayKey(today) : null;
   render();
   app.querySelector(focusSelector)?.focus({ preventScroll: true });
 }
@@ -560,6 +589,7 @@ function summonOnDay(key) {
   const [y, m, d] = key.split('-').map(Number);
   const day = new Date(y, m - 1, d);
   if (!Number.isFinite(day.getTime()) || key < localDateStamp(now())) return;
+  calActiveDay = key;
   editingId = 'new';
   summonType = null;
   summonDraft = null;
@@ -1900,9 +1930,12 @@ app.addEventListener('click', (e) => {
       break;
     }
     // From the Calendar_View this is an edit, not a snooze: snoozeCount never changes (16.5).
-    case 'edit':
+    case 'edit': {
       if (!reminders.some((r) => r.id === id)) break;
+      const calCell = el.closest?.('.cal-day[data-day]');
+      if (calCell) calActiveDay = calCell.dataset.day;
       editingId = id; summonDraft = null; summonAt = null; summonBlock = null; formErrors = {}; render(); break;
+    }
     case 'add-calendar': exportToCalendar(id); break;
     case 'cal-day': summonOnDay(el.dataset.day); break;
     case 'cal-prev': moveCalendar(-1, '[data-action="cal-prev"]'); break;
@@ -1910,6 +1943,7 @@ app.addEventListener('click', (e) => {
     case 'cal-today': moveCalendar(null, '[data-action="cal-today"]'); break;
     case 'cal-more': {
       const day = el.dataset.day;
+      calActiveDay = day;
       calExpanded = calExpanded === day ? null : day;
       render();
       app.querySelector(`.cal-more[data-day="${CSS.escape(day)}"]`)?.focus({ preventScroll: true });
@@ -2013,6 +2047,7 @@ app.addEventListener('click', (e) => {
         backupStatus = { text: '', error: false };
         calMonth = null;
         calExpanded = null;
+        calActiveDay = null;
         cancelPageSave();
         openPageId = null;
         boardMenuId = null;
@@ -2087,6 +2122,27 @@ app.addEventListener('change', (e) => {
   });
 });
 
+// Keyboard: ARIA grid navigation across Calendar days with roving tabindex.
+app.addEventListener('keydown', (e) => {
+  const cell = e.target.closest?.('.cal-day[data-day]');
+  if (!cell || !cell.closest('.cal-grid')) return;
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  const key = cell.dataset.day;
+  let next = null;
+  switch (e.key) {
+    case 'ArrowLeft': next = stepCalendarDay(key, -1); break;
+    case 'ArrowRight': next = stepCalendarDay(key, 1); break;
+    case 'ArrowUp': next = stepCalendarDay(key, -7); break;
+    case 'ArrowDown': next = stepCalendarDay(key, 7); break;
+    case 'Home': next = rowBoundaryDay(key, 'start'); break;
+    case 'End': next = rowBoundaryDay(key, 'end'); break;
+    case 'PageUp': next = shiftMonthDay(key, -1); break;
+    case 'PageDown': next = shiftMonthDay(key, 1); break;
+    default: return;
+  }
+  e.preventDefault();
+  moveCalendarActiveDay(next);
+});
 app.addEventListener('submit', (e) => {
   if (e.target.matches?.('form.snooze-pick')) {
     e.preventDefault();
