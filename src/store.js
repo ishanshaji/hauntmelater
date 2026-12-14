@@ -11,6 +11,7 @@ export const defaultSettings = {
   gentleMode: false,
   soundOn: true,
   musicOn: true,
+  shortcutsOn: true,
   onboarded: false,
   masterVolume: 70,
   ritualMode: false,
@@ -111,6 +112,7 @@ export function loadSettings() {
   return {
     ...defaultSettings,
     ...s,
+    shortcutsOn: s.shortcutsOn !== false,
     bestScores: normalizeBestScores(s.bestScores),
   };
 }

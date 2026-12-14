@@ -35,3 +35,15 @@ export function banishWin(hits, hauntLevel, practice = false) {
   const threshold = practice ? 5 : 5 + 2 * level;
   return hits >= threshold;
 }
+
+// Map bare digit keys 1..9 to cell index 0..8 when single-key shortcuts are enabled.
+export function banishKeyCell(event, { shortcutsOn = true, finished = false } = {}) {
+  if (!shortcutsOn || finished || event.ctrlKey || event.metaKey || event.altKey) return -1;
+  return /^[1-9]$/.test(event.key) ? Number(event.key) - 1 : -1;
+}
+
+// Banish dialog help copy; omits the 1 to 9 shortcut hint when single-key shortcuts are off.
+export function banishHelpText(target, shortcutsOn = true) {
+  const how = shortcutsOn ? 'Tap each ghost or press its number, 1 to 9.' : 'Tap each ghost.';
+  return `${how} Banish ${target} to win.`;
+}

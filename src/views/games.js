@@ -1,7 +1,9 @@
 // Mini_Game screens (Requirements 20, 21, 22). DOM only: spawn order, scoring, matching, the
 // deal and the win rules come from the pure modules in src/games/ (banish, typing, memory).
 
-import { GRID_CELLS, spawnSequence, banishScore, banishWin } from '../games/banish.js';
+import {
+  GRID_CELLS, spawnSequence, banishScore, banishWin, banishKeyCell, banishHelpText,
+} from '../games/banish.js';
 import {
   normalizeIncantation, typingMatches, typingSeconds, correctPrefixLength, typingScore,
 } from '../games/typing.js';
@@ -94,8 +96,11 @@ function cueFor(gentle, sound) {
  * @param {number} [opts.seed] Seeded_RNG seed for the spawn order (caller passes Date.now())
  * @param {(cue: 'hit'|'miss'|'win'|'loss') => void} [opts.sound] optional sound callback
  * @param {string} [opts.title] heading text
+ * @param {boolean} [opts.shortcutsOn=true] whether bare digits 1 to 9 strike cells
  */
-export function playBanish({ hauntLevel = 0, practice = false, gentle = false, seed = Date.now(), sound, title } = {}) {
+export function playBanish({
+  hauntLevel = 0, practice = false, gentle = false, seed = Date.now(), sound, title, shortcutsOn = true,
+} = {}) {
   return new Promise((resolve) => {
     const duration = gentle ? BANISH_MS * 2 : BANISH_MS;
     const spawns = spawnSequence(seed, Math.floor(duration / SPAWN_MS));
@@ -125,18 +130,18 @@ export function playBanish({ hauntLevel = 0, practice = false, gentle = false, s
       escapeResult: () => outcome ?? { result: 'skip', score: 0 },
       cleanup: () => { stopTimers(); finished = true; },
       onKey(event) {
-        if (finished || event.ctrlKey || event.metaKey || event.altKey) return;
-        if (/^[1-9]$/.test(event.key)) {
+        const cell = banishKeyCell(event, { shortcutsOn, finished });
+        if (cell >= 0) {
           event.preventDefault();
           event.stopPropagation();
-          strike(Number(event.key) - 1);
+          strike(cell);
         }
       },
       html: `
       <div class="game-dialog" role="dialog" aria-modal="true" aria-labelledby="banish-title" aria-describedby="banish-help">
         <header class="game-head">
           <h2 id="banish-title" tabindex="-1">${escapeHtml(title ?? 'Banish the ghosts')}</h2>
-          <p id="banish-help" class="dim">Tap each ghost or press its number, 1 to 9. Banish ${target} to win.</p>
+          <p id="banish-help" class="dim">${banishHelpText(target, shortcutsOn)}</p>
         </header>
         <div class="game-stats" aria-hidden="true">
           <span>Hits <strong data-ref="hits">0</strong> / ${target}</span>
