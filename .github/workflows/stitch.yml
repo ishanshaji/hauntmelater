@@ -1,0 +1,68 @@
+name: Stitch verified merge
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+permissions: {}
+concurrency:
+  group: stitch-verified-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  test:
+    if: >-
+      github.event.pull_request.user.id == 315546542 &&
+      github.event.pull_request.user.login == 'google-labs-stitch[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'stitch/') &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+  merge:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      pull-requests: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: Verify preview and merge only the tested revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          for i in {1..30}; do
+            status=$(gh api "$api/commits/$SHA/status" --jq '[.statuses[] | select(.context=="Vercel" and (.target_url | startswith("https://vercel.com/ishanccj-2154s-projects/hauntmelater/")))][0].state // "pending"')
+            case "$status" in
+              success) break ;;
+              failure|error) exit 1 ;;
+            esac
+            sleep 15
+          done
+          test "$status" = success
+          gh api "$api/pulls/$PR" | jq -e '
+            .user.id == 315546542 and .state == "open" and .draft == false and
+            .head.sha == env.SHA and .head.repo.full_name == env.GITHUB_REPOSITORY and
+            .base.ref == "main" and .base.sha == env.BASE and .changed_files < 100'
+          gh api "$api/pulls/$PR/files?per_page=100" | jq -e '
+            length > 0 and all(.[]; (.filename | startswith(".github/") | not) and
+              ((.previous_filename // "") | startswith(".github/") | not))'
+          gh api "$api/pulls/$PR/reviews" --paginate --slurp | jq -e 'flatten | all(.state != "CHANGES_REQUESTED")'
+          gh api -X PUT "$api/pulls/$PR/merge" -f sha="$SHA" -f merge_method=merge --jq '.merged' | grep -qx true
