@@ -352,9 +352,10 @@ h1, h2, h3, p, dl, dd { margin: 0; }
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
+.sheet > form { display: grid; gap: 12px; }
 .sheet h2 { font: 400 2.15rem/1 var(--display); }
 .sheet label, legend { font-size: .875rem; font-weight: 600; }
-.sheet > label { display: grid; gap: 4px; }
+.sheet > label, .sheet > form > label { display: grid; gap: 4px; }
 .sheet input:not([type]), .sheet input[type=datetime-local], .sheet textarea, .sheet select {
   min-height: 44px;
   width: 100%;

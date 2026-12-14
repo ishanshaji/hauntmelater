@@ -7,6 +7,7 @@ import {
 } from '../games/typing.js';
 import { dealDeck, isMatch, isSolved } from '../games/memory.js';
 import { TYPES } from '../logic.js';
+import { trapFocusKeydown } from '../a11y-dialog.js';
 
 export const SPAWN_MS = 800;
 export const BANISH_MS = 15000;
@@ -16,8 +17,6 @@ const GHOST_SVG = `<svg viewBox="0 0 40 44" aria-hidden="true" focusable="false"
   <path d="M20 2C10 2 4 9.5 4 19v21l5-4 5 4 6-4 6 4 5-4 5 4V19C36 9.5 30 2 20 2z" fill="currentColor"/>
   <circle cx="14" cy="18" r="3" fill="#111512"/><circle cx="26" cy="18" r="3" fill="#111512"/>
   <ellipse cx="20" cy="28" rx="3.5" ry="4.5" fill="#111512"/></svg>`;
-
-const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /**
  * Shared Mini_Game dialog scaffolding: mounts a body-level `.game-layer` (Gentle_Mode via
@@ -58,15 +57,7 @@ function mountGameDialog({ html, gentle, resolve, escapeResult, cleanup, onKey }
       return;
     }
     if (event.key === 'Tab') {
-      const items = [...root.querySelectorAll(FOCUSABLE)].filter((el) => !el.closest('[hidden]'));
-      if (!items.length) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (event.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
-        event.preventDefault(); first.focus();
-      }
+      trapFocusKeydown(event, root);
       return;
     }
     onKey?.(event);
