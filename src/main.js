@@ -389,7 +389,7 @@ function card(r) {
       ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}
     </div>
     <div class="card-due">
-      <span class="countdown" data-due="${r.dueAt}">${formatCountdown(r.dueAt, currentTime)}</span>
+      <span class="countdown" data-due="${esc(r.dueAt)}">${formatCountdown(r.dueAt, currentTime)}</span>
       <span class="stage stage-${level}">${stageLabel}</span>
     </div>
     <div class="actions">
@@ -734,7 +734,7 @@ function overlay() {
       <div class="haunting-copy">
         <p class="stage stage-3">Overdue · ${t.ghost}</p>
         <h2 id="ov-title">${esc(r.title)}</h2>
-        <p class="countdown" data-due="${r.dueAt}">${formatCountdown(r.dueAt, now())}</p>
+        <p class="countdown" data-due="${esc(r.dueAt)}">${formatCountdown(r.dueAt, now())}</p>
         <p class="whisper" id="ov-quote">${esc(SPOOKY_LINES[r.type][3])}</p>
         ${overdue.length > 1 ? `<p class="dim">${overdue.length - 1} more ${overdue.length === 2 ? 'ghost is' : 'ghosts are'} waiting…</p>` : ''}
         <div class="overlay-actions">

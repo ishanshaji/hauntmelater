@@ -92,6 +92,55 @@ describe('validateBackup', () => {
       /Reminder 2 .*repeats an id/,
     );
   });
+
+  it('rejects RFC 2822 dates with parenthesized comments and quotes', () => {
+    const crafted = 'Mon, 01 Jan 2020 00:00:00 GMT (" data-canary="injected)';
+    for (const field of ['dueAt', 'createdAt', 'completedAt']) {
+      const res = validateBackup({ version: 2, reminders: [reminder('r1', { [field]: crafted })], pages: [] });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain(field);
+    }
+    for (const field of ['createdAt', 'updatedAt']) {
+      const res = validateBackup({ version: 2, reminders: [], pages: [page('p1', { [field]: crafted })] });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain(field);
+    }
+  });
+
+  it('accepts valid ISO 8601 timestamps and normalizes them to canonical UTC ISO strings', () => {
+    const input = {
+      version: 2,
+      reminders: [
+        reminder('r1', {
+          dueAt: '2026-12-01T11:00:00+02:00',
+          createdAt: '2026-11-30T12:00:00Z',
+          completedAt: null,
+        }),
+        reminder('r2', {
+          status: 'done',
+          dueAt: '2026-12-01T09:00:00.5Z',
+          createdAt: '2026-11-30T07:00:00-05:00',
+          completedAt: '2026-12-01T08:30:00.12-01:00',
+        }),
+      ],
+      pages: [
+        page('p1', {
+          createdAt: '2026-11-30T14:00:00+02:00',
+          updatedAt: '2026-11-30T12:00:00Z',
+        }),
+      ],
+    };
+    const res = validateBackup(input);
+    expect(res.ok).toBe(true);
+    expect(res.value.reminders[0].dueAt).toBe('2026-12-01T09:00:00.000Z');
+    expect(res.value.reminders[0].createdAt).toBe('2026-11-30T12:00:00.000Z');
+    expect(res.value.reminders[0].completedAt).toBeNull();
+    expect(res.value.reminders[1].dueAt).toBe('2026-12-01T09:00:00.500Z');
+    expect(res.value.reminders[1].createdAt).toBe('2026-11-30T12:00:00.000Z');
+    expect(res.value.reminders[1].completedAt).toBe('2026-12-01T09:30:00.120Z');
+    expect(res.value.pages[0].createdAt).toBe('2026-11-30T12:00:00.000Z');
+    expect(res.value.pages[0].updatedAt).toBe('2026-11-30T12:00:00.000Z');
+  });
 });
 
 describe('validateBackup (1.3, 1.9)', () => {
