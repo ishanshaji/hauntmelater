@@ -15,7 +15,7 @@ import { sounds } from './audio.js';
 import { planCue, pendingSoundStages, cueVolume, STAGE_CLIPS, maxHauntLevel, ambienceVolume } from './sound.js';
 import { showReminderNotification, onNotificationOpen } from './notify.js';
 import { hideOverlay, overlayTargets } from './overlay.js';
-import { snapshot, restore, resurrectDraft } from './undo.js';
+import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
 import { viewFromHash, hashFor } from './router.js';
 import { newReminderTimeFor } from './calendar.js';
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
@@ -269,19 +269,100 @@ function applyImport(mode) {
 
 /* ------------------------------ undo toast ------------------------------ */
 
-// Polite live region outside #app, so re-renders never drop it and modals never make it inert (4.5).
-const UNDO_MS = 8000;
+// Polite live regions outside #app, so re-renders never drop them and modals never make them inert (4.5).
+const toastStack = document.createElement('div');
+toastStack.className = 'toast-stack';
+const statusRegion = document.createElement('div');
+statusRegion.className = 'status-region';
+statusRegion.setAttribute('role', 'status');
+statusRegion.setAttribute('aria-live', 'polite');
 const undoRegion = document.createElement('div');
 undoRegion.className = 'undo-region';
 undoRegion.setAttribute('aria-live', 'polite');
-document.body.append(undoRegion);
+toastStack.append(statusRegion, undoRegion);
+document.body.append(toastStack);
 let undoSnap = null;
 let undoTimer = 0;
+let undoRemaining = 0;
+let undoDeadline = 0;
+let undoHovered = false;
+let undoFocused = false;
+let statusTimer = 0;
+
+function clearUndoTimer() {
+  clearTimeout(undoTimer);
+  undoTimer = 0;
+  undoDeadline = 0;
+}
+
+function startUndoTimer(ms) {
+  clearUndoTimer();
+  if (!undoSnap || ms == null || ms <= 0) {
+    undoRemaining = 0;
+    return;
+  }
+  undoRemaining = ms;
+  if (undoHovered || undoFocused) return;
+  undoDeadline = Date.now() + undoRemaining;
+  undoTimer = setTimeout(dismissUndo, undoRemaining);
+}
+
+function pauseUndoTimer() {
+  if (!undoTimer) return;
+  undoRemaining = Math.max(1, undoDeadline - Date.now());
+  clearUndoTimer();
+}
+
+function resumeUndoTimer() {
+  if (!undoSnap || undoHovered || undoFocused || undoTimer) return;
+  if (undoTimeoutMs(settings) === null || undoRemaining <= 0) return;
+  undoDeadline = Date.now() + undoRemaining;
+  undoTimer = setTimeout(dismissUndo, undoRemaining);
+}
+
+function syncUndoTimer() {
+  const timeout = undoTimeoutMs(settings);
+  if (timeout === null) {
+    clearUndoTimer();
+    undoRemaining = 0;
+  } else if (undoSnap && !undoTimer && undoRemaining === 0) {
+    startUndoTimer(timeout);
+  }
+}
+
+undoRegion.addEventListener('pointerenter', () => {
+  undoHovered = true;
+  pauseUndoTimer();
+});
+undoRegion.addEventListener('pointerleave', () => {
+  undoHovered = false;
+  resumeUndoTimer();
+});
+undoRegion.addEventListener('focusin', () => {
+  undoFocused = true;
+  pauseUndoTimer();
+});
+undoRegion.addEventListener('focusout', (e) => {
+  if (e.relatedTarget && undoRegion.contains(e.relatedTarget)) return;
+  undoFocused = false;
+  resumeUndoTimer();
+});
 
 function dismissUndo() {
-  clearTimeout(undoTimer);
+  clearUndoTimer();
   undoSnap = null;
+  undoRemaining = 0;
+  undoHovered = false;
+  undoFocused = false;
   undoRegion.replaceChildren();
+}
+
+function dismissUndoManually() {
+  const hadFocus = undoRegion.contains(document.activeElement);
+  dismissUndo();
+  if (hadFocus && !app.querySelector('.overlay')) {
+    app.querySelector('#view-title')?.focus({ preventScroll: true });
+  }
 }
 
 /**
@@ -299,26 +380,40 @@ function withUndo(label, action) {
   toast.className = 'undo-toast';
   const text = document.createElement('p');
   text.textContent = label;
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'btn small primary';
-  button.textContent = 'Undo';
-  button.addEventListener('click', undoLast);
-  toast.append(text, button);
+  const actions = document.createElement('div');
+  actions.className = 'undo-actions';
+  const undoButton = document.createElement('button');
+  undoButton.type = 'button';
+  undoButton.className = 'btn small primary';
+  undoButton.textContent = 'Undo';
+  undoButton.addEventListener('click', undoLast);
+  const dismissButton = document.createElement('button');
+  dismissButton.type = 'button';
+  dismissButton.className = 'btn small ghosty';
+  dismissButton.textContent = 'Dismiss';
+  dismissButton.addEventListener('click', dismissUndoManually);
+  actions.append(undoButton, dismissButton);
+  toast.append(text, actions);
   undoRegion.append(toast);
-  undoTimer = setTimeout(dismissUndo, UNDO_MS);
+  startUndoTimer(undoTimeoutMs(settings));
 }
 
-/** A short confirmation in the same polite region, with no Undo button. Replaces any toast showing. */
+function dismissStatus() {
+  clearTimeout(statusTimer);
+  statusTimer = 0;
+  statusRegion.replaceChildren();
+}
+
+/** A short confirmation in a separate polite status region, without clearing an active Undo_Toast. */
 function showToast(label) {
-  dismissUndo();
+  dismissStatus();
   const toast = document.createElement('div');
-  toast.className = 'undo-toast';
+  toast.className = 'undo-toast status-toast';
   const text = document.createElement('p');
   text.textContent = label;
   toast.append(text);
-  undoRegion.append(toast);
-  undoTimer = setTimeout(dismissUndo, 5000);
+  statusRegion.append(toast);
+  statusTimer = setTimeout(dismissStatus, 5000);
 }
 
 function undoLast() {
@@ -611,6 +706,8 @@ function settingsView() {
           ${settingSwitch('musicOn')}</label>
         <div class="row"><span><strong>Notifications</strong><br><span class="dim">Status: ${perm}. They fire while the app is open.</span><br><span class="dim">Closed the app? Add a ghost to your calendar and it still finds you.</span></span>
           ${perm === 'default' ? '<button class="btn small" data-action="ask-notify">Allow</button>' : ''}</div>
+        <label class="row"><span><strong>Keep undo notices open</strong><br><span class="dim">Undo notices stay on screen until you choose Undo, Dismiss, or press Escape.</span></span>
+          ${settingSwitch('keepUndoOpen')}</label>
       </div>
     </section>
     <section class="setting-group" aria-labelledby="arcade-title">
@@ -2085,6 +2182,7 @@ app.addEventListener('change', (e) => {
     app.querySelector('[data-setting="showBanished"]')?.focus({ preventScroll: true });
     return;
   }
+  if (key === 'keepUndoOpen') syncUndoTimer();
   applyPreferences();
   app.querySelectorAll('[data-setting]').forEach((control) => {
     if (control.dataset.setting === key) control.checked = settings[key];
@@ -2138,6 +2236,11 @@ document.addEventListener('keydown', (e) => {
       document.getElementById(button.getAttribute('aria-controls')).hidden = true;
       button.focus({ preventScroll: true });
     }
+    return;
+  }
+  if (e.key === 'Escape' && undoSnap
+    && !document.querySelector('[aria-modal="true"], .overlay, .game-layer, dialog[open], .snooze-menu:not([hidden])')) {
+    dismissUndoManually();
     return;
   }
   if (e.key === 'n' && canSummonByKey(e)) { // `n` opens the Summon form (6.4)
