@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import { GRID_CELLS, spawnSequence, banishScore } from '../src/games/banish.js';
+import {
+  GRID_CELLS, spawnSequence, banishScore, banishKeyCell, banishHelpText,
+} from '../src/games/banish.js';
+import { canTriggerSummonKey } from '../src/logic.js';
 import {
   normalizeIncantation,
   typingMatches,
@@ -102,6 +105,51 @@ describe('Banish_Game logic', () => {
     expect(banishScore(0, 0)).toBe(0);
     expect(banishScore(0, 5)).toBe(0);
     expect(banishScore(3, 2)).toBe(250);
+  });
+
+  it('banishKeyCell maps digits 1..9 only when shortcutsOn is true', () => {
+    for (let d = 1; d <= 9; d++) {
+      expect(banishKeyCell({ key: String(d) }, { shortcutsOn: true })).toBe(d - 1);
+      expect(banishKeyCell({ key: String(d) }, { shortcutsOn: false })).toBe(-1);
+    }
+    expect(banishKeyCell({ key: '0' }, { shortcutsOn: true })).toBe(-1);
+    expect(banishKeyCell({ key: 'a' }, { shortcutsOn: true })).toBe(-1);
+    expect(banishKeyCell({ key: '3', ctrlKey: true }, { shortcutsOn: true })).toBe(-1);
+    expect(banishKeyCell({ key: '3', metaKey: true }, { shortcutsOn: true })).toBe(-1);
+    expect(banishKeyCell({ key: '3', altKey: true }, { shortcutsOn: true })).toBe(-1);
+    expect(banishKeyCell({ key: '3' }, { shortcutsOn: true, finished: true })).toBe(-1);
+  });
+
+  it('banishHelpText omits the 1 to 9 instruction when shortcutsOn is false', () => {
+    expect(banishHelpText(5, true)).toBe('Tap each ghost or press its number, 1 to 9. Banish 5 to win.');
+    expect(banishHelpText(5, false)).toBe('Tap each ghost. Banish 5 to win.');
+    expect(banishHelpText(7, false)).not.toContain('1 to 9');
+  });
+});
+
+describe('Single-key summon shortcut guard (canTriggerSummonKey)', () => {
+  const bareN = { key: 'n', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false };
+  const ready = { shortcutsOn: true, onboarded: true, busy: false, hasModal: false, inEditable: false };
+
+  it('allows bare n when shortcutsOn is true and no blockers are active', () => {
+    expect(canTriggerSummonKey(bareN, ready)).toBe(true);
+  });
+
+  it('blocks bare n when shortcutsOn is false', () => {
+    expect(canTriggerSummonKey(bareN, { ...ready, shortcutsOn: false })).toBe(false);
+  });
+
+  it('blocks when modifiers, repeat, composing, modal, busy, or editable focus are active', () => {
+    expect(canTriggerSummonKey({ ...bareN, ctrlKey: true }, ready)).toBe(false);
+    expect(canTriggerSummonKey({ ...bareN, metaKey: true }, ready)).toBe(false);
+    expect(canTriggerSummonKey({ ...bareN, altKey: true }, ready)).toBe(false);
+    expect(canTriggerSummonKey({ ...bareN, shiftKey: true }, ready)).toBe(false);
+    expect(canTriggerSummonKey({ ...bareN, repeat: true }, ready)).toBe(false);
+    expect(canTriggerSummonKey({ ...bareN, isComposing: true }, ready)).toBe(false);
+    expect(canTriggerSummonKey(bareN, { ...ready, onboarded: false })).toBe(false);
+    expect(canTriggerSummonKey(bareN, { ...ready, busy: true })).toBe(false);
+    expect(canTriggerSummonKey(bareN, { ...ready, hasModal: true })).toBe(false);
+    expect(canTriggerSummonKey(bareN, { ...ready, inEditable: true })).toBe(false);
   });
 });
 

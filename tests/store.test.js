@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fc from 'fast-check';
 import {
-  migrate, loadReminders, loadPages, saveReminders, savePages, loadSettings, saveSettings,
+  migrate, loadReminders, loadPages, saveReminders, savePages,
+  defaultSettings, loadSettings, saveSettings,
 } from '../src/store.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -154,6 +155,30 @@ describe('store load/save with localStorage', () => {
     failWrites = true;
     expect(saveReminders([{ id: 'a' }])).toBe(false);
     expect(savePages([{ id: 'p' }])).toBe(false);
+  });
+
+  it('loadSettings defaults shortcutsOn to true when storage is empty or legacy', () => {
+    expect(defaultSettings.shortcutsOn).toBe(true);
+    expect(loadSettings().shortcutsOn).toBe(true);
+    data.set('hml.settings.v1', JSON.stringify({ soundOn: false, musicOn: false }));
+    const legacy = loadSettings();
+    expect(legacy.soundOn).toBe(false);
+    expect(legacy.shortcutsOn).toBe(true);
+  });
+
+  it('saveSettings and loadSettings persist shortcutsOn in both states', () => {
+    expect(saveSettings({ ...defaultSettings, shortcutsOn: false })).toBe(true);
+    expect(loadSettings().shortcutsOn).toBe(false);
+
+    expect(saveSettings({ ...defaultSettings, shortcutsOn: true })).toBe(true);
+    expect(loadSettings().shortcutsOn).toBe(true);
+  });
+
+  it('loadSettings normalizes non-false shortcutsOn values to true', () => {
+    data.set('hml.settings.v1', JSON.stringify({ shortcutsOn: null }));
+    expect(loadSettings().shortcutsOn).toBe(true);
+    data.set('hml.settings.v1', JSON.stringify({ shortcutsOn: 'no' }));
+    expect(loadSettings().shortcutsOn).toBe(true);
   });
 
   it('loadSettings defaults keepUndoOpen to false when empty or missing from legacy storage', () => {
