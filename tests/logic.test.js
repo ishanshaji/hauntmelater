@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fc from 'fast-check';
 import {
   timeStage, hauntLevel, snooze, exorcise, validateReminder, createReminder,
-  epitaph, graveyardStats, HOUR, pendingNotifications, SNOOZE_OPTIONS,
+  epitaph, graveyardStats, formatBanishedDate, HOUR, pendingNotifications, SNOOZE_OPTIONS,
 } from '../src/logic.js';
 
 const NOW = new Date('2026-12-01T10:00:00').getTime();
@@ -101,5 +101,47 @@ describe('graveyard + notifications', () => {
     expect(pendingNotifications(r, NOW)).toEqual([2, 3]);
     expect(pendingNotifications({ ...r, notifiedStages: [2, 3] }, NOW)).toEqual([]);
     expect(snooze({ ...r, notifiedStages: [2, 3] }, '10m', NOW).notifiedStages).toEqual([]);
+  });
+});
+
+describe('formatBanishedDate', () => {
+  const expected = (value) => new Date(value).toLocaleDateString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric',
+  });
+
+  it('matches toLocaleDateString for valid ISO timestamps, null, undefined, and invalid strings', () => {
+    const samples = [
+      '2026-12-01T10:00:00.000Z',
+      '2025-01-15T23:59:59.000Z',
+      '2024-02-29T12:00:00.000Z',
+      null,
+      undefined,
+      'not-a-date',
+      '',
+    ];
+    for (const sample of samples) {
+      expect(formatBanishedDate(sample)).toBe(expected(sample));
+    }
+    expect(formatBanishedDate(undefined)).toBe('Invalid Date');
+    expect(formatBanishedDate('not-a-date')).toBe('Invalid Date');
+    expect(formatBanishedDate('')).toBe('Invalid Date');
+  });
+
+  it('reuses the hoisted Intl.DateTimeFormat without calling toLocaleDateString or constructing formatters per call', () => {
+    const toLocaleSpy = vi.spyOn(Date.prototype, 'toLocaleDateString');
+    const dtfSpy = vi.spyOn(Intl, 'DateTimeFormat');
+    try {
+      const a = formatBanishedDate('2026-12-01T10:00:00.000Z');
+      const b = formatBanishedDate('2025-07-04T15:30:00.000Z');
+      const c = formatBanishedDate('invalid');
+      expect(a).toBeTruthy();
+      expect(b).toBeTruthy();
+      expect(c).toBe('Invalid Date');
+      expect(toLocaleSpy).not.toHaveBeenCalled();
+      expect(dtfSpy).not.toHaveBeenCalled();
+    } finally {
+      toLocaleSpy.mockRestore();
+      dtfSpy.mockRestore();
+    }
   });
 });

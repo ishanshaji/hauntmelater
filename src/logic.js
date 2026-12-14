@@ -87,6 +87,13 @@ export function createReminder(fields, now, id) {
   };
 }
 
+const banishedDateFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+
+export function formatBanishedDate(completedAt) {
+  const d = new Date(completedAt);
+  return Number.isFinite(d.getTime()) ? banishedDateFmt.format(d) : 'Invalid Date';
+}
+
 export function epitaph(snoozeCount) {
   if (snoozeCount === 0) return 'Banished on time. Rest easy.';
   if (snoozeCount <= 2) return 'It lingered, but you prevailed.';
