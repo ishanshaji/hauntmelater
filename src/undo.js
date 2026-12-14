@@ -2,6 +2,13 @@
 
 import { HOUR } from './logic.js';
 
+export const DEFAULT_UNDO_MS = 8000;
+
+/** Return the auto-dismiss timeout (ms) for an Undo_Toast, or null when kept open until dismissed. */
+export function undoTimeoutMs(settings) {
+  return settings?.keepUndoOpen ? null : DEFAULT_UNDO_MS;
+}
+
 const clone = (value) =>
   typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 

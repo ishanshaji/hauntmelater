@@ -180,4 +180,18 @@ describe('store load/save with localStorage', () => {
     data.set('hml.settings.v1', JSON.stringify({ shortcutsOn: 'no' }));
     expect(loadSettings().shortcutsOn).toBe(true);
   });
+
+  it('loadSettings defaults keepUndoOpen to false when empty or missing from legacy storage', () => {
+    expect(loadSettings().keepUndoOpen).toBe(false);
+    data.set('hml.settings.v1', JSON.stringify({ gentleMode: true, soundOn: false }));
+    const loaded = loadSettings();
+    expect(loaded.keepUndoOpen).toBe(false);
+    expect(loaded.gentleMode).toBe(true);
+    expect(loaded.soundOn).toBe(false);
+  });
+
+  it('loadSettings preserves keepUndoOpen when saved as true', () => {
+    expect(saveSettings({ ...loadSettings(), keepUndoOpen: true })).toBe(true);
+    expect(loadSettings().keepUndoOpen).toBe(true);
+  });
 });

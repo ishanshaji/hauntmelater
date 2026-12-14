@@ -88,3 +88,35 @@ export function newReminderTimeFor(dayDate, now) {
   const n = new Date(now);
   return new Date(n.getFullYear(), n.getMonth(), n.getDate(), n.getHours() + 1, 0, 0, 0).getTime();
 }
+
+function parseDayKey(key) {
+  const [y, m, d] = String(key).split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** Step a `YYYY-MM-DD` key by `deltaDays` using local calendar math (DST-safe). */
+export function stepCalendarDay(key, deltaDays) {
+  const d = parseDayKey(key);
+  return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + deltaDays));
+}
+
+/** Monday (`'start'`) or Sunday (`'end'`) of the calendar row containing `key`. */
+export function rowBoundaryDay(key, edge) {
+  const mon = mondayOf(parseDayKey(key));
+  const offset = edge === 'end' ? 6 : 0;
+  return dayKey(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + offset));
+}
+
+/** Shift a `YYYY-MM-DD` key by `deltaMonths`, clamping to the target month's last day. */
+export function shiftMonthDay(key, deltaMonths) {
+  const [y, m, day] = String(key).split('-').map(Number);
+  const first = new Date(y, m - 1 + deltaMonths, 1);
+  const lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  return dayKey(new Date(first.getFullYear(), first.getMonth(), Math.min(day, lastDay)));
+}
+
+/** Default active day for a rendered month grid: `todayKey` when visible, else the 1st of the month. */
+export function defaultActiveDay(grid, year, month, todayKey) {
+  if (todayKey && grid.some((d) => dayKey(d) === todayKey)) return todayKey;
+  return dayKey(new Date(year, month, 1));
+}
