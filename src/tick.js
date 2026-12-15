@@ -1,7 +1,10 @@
 // Pure helpers for the single-pass tick loop, cached active index, countdown DOM updates,
 // and visibility-aware scheduling. No global DOM, storage, or clock access.
-import { HOUR, timeStage, formatCountdown } from './logic.js';
+import { HOUR, MINUTE, timeStage, formatCountdown } from './logic.js';
 import { dayBoundaries, dueGroupOf } from './due.js';
+
+const SECOND = 1000;
+const DAY = 24 * HOUR;
 
 /** Maximum safe delay for setTimeout (32-bit signed integer max, ~24.85 days). */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -199,11 +202,87 @@ export function nextStageBoundary(activeIndex, now) {
 }
 
 /**
+ * Earliest timestamp (in ms) at which any visible `[data-due]` countdown string will change,
+ * matching `formatCountdown` precision rules (`src/logic.js`):
+ * - `< 1h` (|dueMs - now| < HOUR): 1-second precision
+ * - `1h <= |dueMs - now| < 24h`: 1-minute precision
+ * - `>= 24h`: 1-hour precision
+ * Returns null if `dueNodes` is empty or contains no finite `dueMs`.
+ */
+export function nextCountdownBoundary(dueNodes, now) {
+  if (!dueNodes || dueNodes.length === 0 || !Number.isFinite(now)) return null;
+  let earliest = Infinity;
+  for (let i = 0; i < dueNodes.length; i += 1) {
+    const item = dueNodes[i];
+    if (!item || !Number.isFinite(item.dueMs)) continue;
+    const diff = item.dueMs - now;
+    const ms = Math.abs(diff);
+    const step = ms >= DAY ? HOUR : ms >= HOUR ? MINUTE : SECOND;
+    const boundary = diff >= 0
+      ? now + (ms % step) + 1
+      : now + (step - (ms % step));
+    if (boundary < earliest) earliest = boundary;
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
+/**
+ * Earliest timestamp (in ms) at which the visible foreground tab needs to wake up:
+ * minimum of `nextStageBoundary`, `nextCountdownBoundary`, the earliest future `hiddenUntil`
+ * timestamp, `dayEndMs` (local midnight rollover), and `replayDueMs` (overdue overlay replay).
+ * Returns null when `!onboarded` or when no finite boundary exists.
+ */
+export function nextForegroundBoundary({
+  activeIndex = null,
+  dueNodes = null,
+  hiddenUntil = null,
+  now,
+  onboarded = true,
+  dayEndMs = null,
+  replayDueMs = null,
+}) {
+  if (!onboarded || !Number.isFinite(now)) return null;
+  let earliest = Infinity;
+
+  if (activeIndex) {
+    const stageAt = nextStageBoundary(activeIndex, now);
+    if (stageAt !== null && Number.isFinite(stageAt) && stageAt < earliest) {
+      earliest = stageAt;
+    }
+  }
+
+  const countdownAt = nextCountdownBoundary(dueNodes, now);
+  if (countdownAt !== null && Number.isFinite(countdownAt) && countdownAt < earliest) {
+    earliest = countdownAt;
+  }
+
+  if (hiddenUntil) {
+    for (const key in hiddenUntil) {
+      const until = hiddenUntil[key];
+      if (Number.isFinite(until) && until > now && until < earliest) {
+        earliest = until;
+      }
+    }
+  }
+
+  if (Number.isFinite(dayEndMs) && dayEndMs < earliest) {
+    earliest = dayEndMs;
+  }
+
+  if (Number.isFinite(replayDueMs) && replayDueMs < earliest) {
+    earliest = replayDueMs;
+  }
+
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
+/**
  * Visibility-aware tick scheduler:
- * - When visible: runs `onTick()` every `intervalMs` (1000 ms).
- * - When hidden: suspends the 1-second interval and schedules a single `setTimeout`
+ * - When visible: if `getNextForegroundBoundary` is provided, schedules adaptive deadline-based
+ *   `setTimeout` wakeups clamped to `MAX_TIMEOUT_MS`; otherwise runs `onTick()` every `intervalMs`.
+ * - When hidden: suspends the foreground timer and schedules a single `setTimeout`
  *   for the earliest upcoming stage boundary so background notifications/cues still fire on time.
- * - On returning to visible: cancels the hidden timeout, runs `onTick()` immediately, and resumes the interval.
+ * - On returning to visible: cancels the hidden timeout, runs `onTick()` immediately, and resumes foreground scheduling.
  */
 export function createTickScheduler({
   isHidden,
@@ -211,6 +290,7 @@ export function createTickScheduler({
   onTick,
   onHiddenBoundary,
   getNextBoundary,
+  getNextForegroundBoundary = null,
   intervalMs = 1000,
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
@@ -218,12 +298,18 @@ export function createTickScheduler({
   clearTimeoutFn = clearTimeout,
 }) {
   let intervalId = null;
+  let foregroundTimerId = null;
   let hiddenTimerId = null;
+  let running = false;
 
   function clearForeground() {
     if (intervalId !== null) {
       clearIntervalFn(intervalId);
       intervalId = null;
+    }
+    if (foregroundTimerId !== null) {
+      clearTimeoutFn(foregroundTimerId);
+      foregroundTimerId = null;
     }
   }
 
@@ -236,27 +322,49 @@ export function createTickScheduler({
 
   function scheduleHidden() {
     clearHidden();
-    if (!isHidden()) return;
+    if (!running || !isHidden()) return;
     const boundary = getNextBoundary();
-    if (boundary === null) return;
+    if (boundary === null || boundary === undefined || !Number.isFinite(boundary)) return;
     const rawDelay = boundary - getNow();
     const delay = rawDelay <= 0 ? 0 : Math.min(rawDelay, MAX_TIMEOUT_MS);
     hiddenTimerId = setTimeoutFn(() => {
       hiddenTimerId = null;
-      if (!isHidden()) return;
+      if (!running || !isHidden()) return;
       onHiddenBoundary();
-      if (isHidden()) scheduleHidden();
+      if (running && isHidden()) scheduleHidden();
+    }, delay);
+  }
+
+  function scheduleForeground() {
+    clearForeground();
+    if (!running || isHidden()) return;
+    if (!getNextForegroundBoundary) {
+      intervalId = setIntervalFn(onTick, intervalMs);
+      return;
+    }
+    const boundary = getNextForegroundBoundary();
+    if (boundary === null || boundary === undefined || !Number.isFinite(boundary)) return;
+    const rawDelay = boundary - getNow();
+    const delay = rawDelay <= 0 ? 0 : Math.min(rawDelay, MAX_TIMEOUT_MS);
+    foregroundTimerId = setTimeoutFn(() => {
+      foregroundTimerId = null;
+      if (!running || isHidden()) return;
+      onTick();
+      if (running && !isHidden()) scheduleForeground();
     }, delay);
   }
 
   function startForeground() {
     clearHidden();
-    if (intervalId === null) {
+    if (getNextForegroundBoundary) {
+      scheduleForeground();
+    } else if (intervalId === null) {
       intervalId = setIntervalFn(onTick, intervalMs);
     }
   }
 
   function start() {
+    running = true;
     if (isHidden()) {
       clearForeground();
       scheduleHidden();
@@ -266,26 +374,37 @@ export function createTickScheduler({
   }
 
   function onVisibilityChange() {
+    if (!running) return;
     if (isHidden()) {
       clearForeground();
       scheduleHidden();
     } else {
       clearHidden();
       onTick();
-      startForeground();
+      if (running && !isHidden()) startForeground();
+    }
+  }
+
+  function reschedule() {
+    if (!running) return;
+    if (isHidden()) {
+      scheduleHidden();
+    } else if (getNextForegroundBoundary) {
+      scheduleForeground();
     }
   }
 
   function rescheduleHidden() {
-    if (isHidden()) {
+    if (running && isHidden()) {
       scheduleHidden();
     }
   }
 
   function stop() {
+    running = false;
     clearForeground();
     clearHidden();
   }
 
-  return { start, onVisibilityChange, rescheduleHidden, stop };
+  return { start, onVisibilityChange, reschedule, rescheduleHidden, stop };
 }
