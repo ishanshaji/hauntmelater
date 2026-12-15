@@ -22,7 +22,14 @@ function dueMs(reminder) {
  * @param {number} now current time in ms
  * @returns {{tomorrowStart: number, dayAfterStart: number, nextWeekStart: number}}
  */
+let cachedDayStart = NaN;
+let cachedTomorrowStart = NaN;
+let cachedBounds = null;
+
 export function dayBoundaries(now) {
+  if (cachedBounds !== null && now >= cachedDayStart && now < cachedTomorrowStart) {
+    return cachedBounds;
+  }
   const d = new Date(now);
   const year = d.getFullYear();
   const month = d.getMonth();
@@ -30,11 +37,19 @@ export function dayBoundaries(now) {
   // getDay(): 0 = Sunday … 6 = Saturday. Days left until next Monday.
   const weekday = d.getDay();
   const daysToNextMonday = weekday === 0 ? 1 : 8 - weekday;
-  return {
-    tomorrowStart: new Date(year, month, date + 1).getTime(),
+  const dayStart = new Date(year, month, date).getTime();
+  const tomorrowStart = new Date(year, month, date + 1).getTime();
+  const bounds = {
+    tomorrowStart,
     dayAfterStart: new Date(year, month, date + 2).getTime(),
     nextWeekStart: new Date(year, month, date + daysToNextMonday).getTime(),
   };
+  if (Number.isFinite(dayStart) && Number.isFinite(tomorrowStart)) {
+    cachedDayStart = dayStart;
+    cachedTomorrowStart = tomorrowStart;
+    cachedBounds = bounds;
+  }
+  return bounds;
 }
 
 /**
