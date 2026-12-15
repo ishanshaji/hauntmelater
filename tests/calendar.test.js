@@ -104,6 +104,87 @@ describe('bucketByDay', () => {
       { numRuns: 200 },
     );
   });
+
+  it('returns an empty object immediately when grid is empty', () => {
+    const reminders = [
+      { id: 'r1', status: 'active', dueAt: new Date(2026, 5, 10, 9, 0).toISOString() },
+    ];
+    expect(bucketByDay(reminders, [])).toEqual({});
+  });
+
+  it('handles DST spring-forward and fall-back day boundaries accurately', () => {
+    for (const [y, m, d] of [[2026, 2, 8], [2026, 10, 1]]) {
+      const targetDay = new Date(y, m, d);
+      const targetKey = dayKey(targetDay);
+      const beforeEnd = new Date(y, m, d, 0, 0, 0, -1).toISOString();
+      const startOfDay = new Date(y, m, d, 0, 0, 0, 0).toISOString();
+      const endOfDay = new Date(y, m, d + 1, 0, 0, 0, -1).toISOString();
+      const nextStart = new Date(y, m, d + 1, 0, 0, 0, 0).toISOString();
+
+      const reminders = [
+        { id: 'before', status: 'active', dueAt: beforeEnd },
+        { id: 'start', status: 'active', dueAt: startOfDay },
+        { id: 'end', status: 'active', dueAt: endOfDay },
+        { id: 'after', status: 'active', dueAt: nextStart },
+      ];
+
+      const buckets = bucketByDay(reminders, [targetDay]);
+      expect(Object.keys(buckets)).toEqual([targetKey]);
+      expect(buckets[targetKey].map((r) => r.id)).toEqual(['start', 'end']);
+    }
+  });
+
+  it('handles unsorted and non-contiguous grids without leaking gap items', () => {
+    const grid = [new Date(2026, 5, 10), new Date(2026, 5, 2)];
+    const reminders = [
+      { id: 'june2', status: 'active', dueAt: new Date(2026, 5, 2, 12, 0).toISOString() },
+      { id: 'gap', status: 'active', dueAt: new Date(2026, 5, 5, 12, 0).toISOString() },
+      { id: 'june10', status: 'active', dueAt: new Date(2026, 5, 10, 8, 30).toISOString() },
+      { id: 'outside', status: 'active', dueAt: new Date(2026, 5, 11, 0, 0).toISOString() },
+    ];
+
+    const buckets = bucketByDay(reminders, grid);
+    expect(Object.keys(buckets).sort()).toEqual(['2026-06-02', '2026-06-10']);
+    expect(buckets['2026-06-02'].map((r) => r.id)).toEqual(['june2']);
+    expect(buckets['2026-06-10'].map((r) => r.id)).toEqual(['june10']);
+  });
+
+  it('drops invalid timestamps and preserves null, numeric, and Date timestamp behavior', () => {
+    const grid2026 = [new Date(2026, 5, 10)];
+    const tNum = new Date(2026, 5, 10, 10, 0).getTime();
+    const tDate = new Date(2026, 5, 10, 11, 0);
+    const reminders = [
+      { id: 'bad-str', status: 'active', dueAt: 'not-a-date' },
+      { id: 'empty-str', status: 'active', dueAt: '' },
+      { id: 'undef', status: 'active', dueAt: undefined },
+      { id: 'nan', status: 'active', dueAt: Number.NaN },
+      { id: 'null-ts', status: 'active', dueAt: null },
+      { id: 'num-ts', status: 'active', dueAt: tNum },
+      { id: 'date-ts', status: 'active', dueAt: tDate },
+    ];
+
+    const buckets2026 = bucketByDay(reminders, grid2026);
+    expect(buckets2026['2026-06-10'].map((r) => r.id)).toEqual(['num-ts', 'date-ts']);
+
+    // null coerces via new Date(null).getTime() === 0, matching pre-optimization behavior.
+    const epochDay = new Date(0);
+    const epochKey = dayKey(epochDay);
+    const epochBuckets = bucketByDay([{ id: 'null-ts', status: 'active', dueAt: null }], [epochDay]);
+    expect(epochBuckets[epochKey].map((r) => r.id)).toEqual(['null-ts']);
+  });
+
+  it('breaks identical timestamp ties stably by id', () => {
+    const grid = [new Date(2026, 5, 10)];
+    const ts = new Date(2026, 5, 10, 14, 0).toISOString();
+    const reminders = [
+      { id: 'c', status: 'active', dueAt: ts },
+      { id: 'a', status: 'active', dueAt: ts },
+      { id: 'b', status: 'active', dueAt: ts },
+    ];
+
+    const buckets = bucketByDay(reminders, grid);
+    expect(buckets['2026-06-10'].map((r) => r.id)).toEqual(['a', 'b', 'c']);
+  });
 });
 
 describe('newReminderTimeFor', () => {
@@ -275,5 +356,65 @@ describe('calendarView roving tabindex and accessible markup', () => {
     expect(dec9).toContain('aria-readonly="true"');
     expect(dec9).not.toContain('tabindex="0"');
     expect(dec9).not.toContain('<button');
+  });
+
+  it('renders identical HTML with or without a prebuilt grid for showBanished true and false', () => {
+    const withBanished = [
+      ...sampleReminders,
+      {
+        id: 'done-in-1',
+        title: 'Banished Dec 14 A',
+        status: 'done',
+        dueAt: new Date(2026, 10, 1, 9, 0).toISOString(),
+        completedAt: new Date(2026, 11, 14, 11, 0).toISOString(),
+        createdAt: new Date(2026, 10, 1, 8, 0).toISOString(),
+        snoozeCount: 1,
+      },
+      {
+        id: 'done-in-2',
+        title: 'Banished Dec 14 B',
+        status: 'done',
+        dueAt: new Date(2026, 10, 2, 9, 0).toISOString(),
+        completedAt: new Date(2026, 11, 14, 10, 0).toISOString(),
+        createdAt: new Date(2026, 10, 2, 8, 0).toISOString(),
+        snoozeCount: 0,
+      },
+      {
+        id: 'done-out',
+        title: 'Banished Earlier Year',
+        status: 'done',
+        dueAt: new Date(2025, 0, 1, 9, 0).toISOString(),
+        completedAt: new Date(2025, 0, 2, 10, 0).toISOString(),
+        createdAt: new Date(2025, 0, 1, 8, 0).toISOString(),
+        snoozeCount: 0,
+      },
+    ];
+    const grid = monthGrid(2026, 11);
+
+    for (const showBanished of [false, true]) {
+      const baseOpts = {
+        reminders: withBanished,
+        now: nowMs,
+        year: 2026,
+        month: 11,
+        showBanished,
+        expandedDay: '2026-12-14',
+        activeDay: null,
+      };
+      const withoutGrid = calendarView(baseOpts);
+      const withGrid = calendarView({ ...baseOpts, grid });
+      expect(withGrid).toBe(withoutGrid);
+
+      if (showBanished) {
+        expect(withGrid).toContain('Banished Dec 14 A');
+        expect(withGrid).toContain('Banished Dec 14 B');
+        expect(withGrid).not.toContain('Banished Earlier Year');
+        // Earlier completedAt (10:00) appears before later completedAt (11:00)
+        expect(withGrid.indexOf('Banished Dec 14 B')).toBeLessThan(withGrid.indexOf('Banished Dec 14 A'));
+      } else {
+        expect(withGrid).not.toContain('cal-tomb');
+        expect(withGrid).not.toContain('Banished Dec 14 A');
+      }
+    }
   });
 });

@@ -31,24 +31,46 @@ export function columnOf(reminder, now) {
   return null;
 }
 
-function byDueAt(a, b) {
-  const da = toMs(a.dueAt);
-  const db = toMs(b.dueAt);
-  const ka = Number.isNaN(da) ? Infinity : da;
-  const kb = Number.isNaN(db) ? Infinity : db;
-  if (ka !== kb) return ka < kb ? -1 : 1;
+function bySortKey(a, b) {
+  if (a.sortKey !== b.sortKey) return a.sortKey < b.sortKey ? -1 : 1;
   return 0; // Array.prototype.sort is stable, so ties keep input order
+}
+
+/**
+ * { Summoned:[...], Haunting:[...], Banished:[...] } of `{ reminder, dueMs, sortKey, completedMs }`
+ * entries, each sorted by dueAt (earliest first) with timestamps parsed once per visible card.
+ */
+export function boardModelEntries(reminders, now) {
+  const model = { Summoned: [], Haunting: [], Banished: [] };
+  for (const r of reminders || []) {
+    if (!r) continue;
+    let col = null;
+    let completedMs = NaN;
+    if (r.status === 'active') {
+      col = r.progress === 'doing' ? 'Haunting' : 'Summoned';
+    } else if (r.status === 'done') {
+      completedMs = toMs(r.completedAt);
+      if (Number.isNaN(completedMs) || !(now - completedMs <= BANISHED_WINDOW_MS)) continue;
+      col = 'Banished';
+    } else {
+      continue;
+    }
+    const dueMs = toMs(r.dueAt);
+    const sortKey = Number.isNaN(dueMs) ? Infinity : dueMs;
+    model[col].push({ reminder: r, dueMs, sortKey, completedMs });
+  }
+  for (const col of COLUMNS) model[col].sort(bySortKey);
+  return model;
 }
 
 /** { Summoned:[...], Haunting:[...], Banished:[...] }, each sorted by dueAt, earliest first. */
 export function boardModel(reminders, now) {
-  const model = { Summoned: [], Haunting: [], Banished: [] };
-  for (const r of reminders || []) {
-    const col = columnOf(r, now);
-    if (col) model[col].push(r);
-  }
-  for (const col of COLUMNS) model[col].sort(byDueAt);
-  return model;
+  const entries = boardModelEntries(reminders, now);
+  return {
+    Summoned: entries.Summoned.map((e) => e.reminder),
+    Haunting: entries.Haunting.map((e) => e.reminder),
+    Banished: entries.Banished.map((e) => e.reminder),
+  };
 }
 
 /**

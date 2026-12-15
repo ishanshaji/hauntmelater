@@ -77,6 +77,33 @@ function treeItem(childrenByParent, p, expanded, seen) {
       <span class="gallery-arrow" aria-hidden="true">→</span></button></div>${sub}</li>`;
 }
 
+/**
+ * Render the `#pg-sub-<id>` sublist HTML and toggle button accessible label for one Page_Tree row,
+ * allowing in-place expand/collapse without rebuilding the full Grimoire view.
+ */
+export function pageTreeSublist(pages, id, expanded = new Set()) {
+  const { byId, childrenByParent } = indexPages(pages);
+  const page = byId.get(id);
+  if (!page) return null;
+  const seen = new Set();
+  let cur = page;
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    cur = cur.parentId == null ? undefined : byId.get(cur.parentId);
+  }
+  const kids = sortedChildren(childrenByParent, page.id).filter((c) => !seen.has(c.id));
+  const open = kids.length > 0 && expanded.has(page.id);
+  const escapedId = esc(page.id);
+  return {
+    count: kids.length,
+    open,
+    ariaLabel: `${open ? 'Hide' : 'Show'} ${plural(kids.length, 'sub-page', 'sub-pages')} of ${page.title}`,
+    html: open
+      ? `<ul class="pg-list pg-sublist" id="pg-sub-${escapedId}">${kids.map((c) => treeItem(childrenByParent, c, expanded, seen)).join('')}</ul>`
+      : '',
+  };
+}
+
 function pagesList(pages, expanded) {
   const { byId, childrenByParent } = indexPages(pages);
   const list = rootPages(pages, byId);

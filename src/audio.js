@@ -277,8 +277,8 @@ export const sounds = {
   music(on) {
     musicWanted = !!on;
     try {
-      music ??= Object.assign(new Audio('/audio/ambience.ogg'), { loop: true, volume: ambienceTarget });
       if (on && state.soundOn && !state.gentle) {
+        music ??= Object.assign(new Audio('/audio/ambience.ogg'), { loop: true, volume: ambienceTarget });
         if (music.paused) {
           cancelFade();
           music.volume = ambienceTarget; // start at the computed volume, no fade
@@ -286,7 +286,7 @@ export const sounds = {
         music.play()?.catch(() => {});
       } else {
         cancelFade();
-        music.pause();
+        music?.pause();
       }
     } catch { /* ignore */ }
   },
