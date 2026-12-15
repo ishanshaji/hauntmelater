@@ -27,6 +27,78 @@ function tombItem(r) {
     <span class="cal-title"><span class="sr-only">Banished: </span>${esc(r.title)}</span></li>`;
 }
 
+function renderDayCell({ d, items, tombs, todayKey, month, expandedDay, resolvedActiveDay, now }) {
+  const key = dayKey(d);
+  const isToday = key === todayKey;
+  const canSummon = key >= todayKey; // YYYY-MM-DD compares in date order
+  const outside = d.getMonth() !== month;
+  const expanded = expandedDay === key;
+  const shown = expanded ? items : items.slice(0, VISIBLE_PER_DAY);
+  const hidden = items.length - shown.length;
+  const listId = `cal-list-${key}`;
+  const isActive = key === resolvedActiveDay;
+  const tabIndex = isActive ? '0' : '-1';
+  const focusableCell = !canSummon && shown.length === 0;
+
+  const dateDetails = [
+    dayLong.format(d),
+    isToday ? 'today' : '',
+    plural(items.length, 'reminder', 'reminders'),
+    tombs.length ? plural(tombs.length, 'banished ghost', 'banished ghosts') : '',
+    canSummon ? 'summon ghost' : '',
+  ].filter(Boolean).join(', ');
+
+  const dateControl = canSummon
+    ? `<button type="button" class="cal-date" data-action="cal-day" data-day="${key}" tabindex="${tabIndex}">${d.getDate()}${srOnly(`, ${dateDetails}`)}</button>`
+    : `<span class="cal-date"${focusableCell && isActive ? ' tabindex="0"' : ''}>${d.getDate()}${srOnly(`, ${dateDetails}`)}</span>`;
+
+  const more = hidden > 0
+    ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="false"
+        aria-controls="${listId}">+${hidden} more</button>`
+    : expanded && items.length > VISIBLE_PER_DAY
+      ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="true"
+          aria-controls="${listId}">Show less</button>`
+      : '';
+
+  return `<div class="cal-day${isToday ? ' is-today' : ''}${outside ? ' is-outside' : ''}${canSummon ? ' can-summon' : ''}"
+    role="gridcell"${!canSummon ? ' aria-readonly="true"' : ''} data-day="${key}"
+    ${isToday ? 'aria-current="date"' : ''} ${canSummon ? 'data-action="cal-day"' : ''}>
+    ${dateControl}
+    ${shown.length || tombs.length ? `<ul class="cal-items" id="${listId}">
+      ${shown.map((r) => reminderItem(r, now, tabIndex)).join('')}
+      ${tombs.map(tombItem).join('')}
+    </ul>` : ''}
+    ${more}
+  </div>`;
+}
+
+/**
+ * Render a single `.cal-day` cell HTML string for in-place patching (e.g. `cal-more` expansion/collapse).
+ * Returns null if `day` is not present in the month grid.
+ */
+export function calendarDayCell({ reminders, now, year, month, showBanished, expandedDay, activeDay = null, day }) {
+  const grid = monthGrid(year, month);
+  const d = grid.find((date) => dayKey(date) === day);
+  if (!d) return null;
+  const activeBuckets = bucketByDay(reminders.filter((r) => r.status === 'active'), [d]);
+  const tombBuckets = showBanished ? bucketByDay(reminders.filter((r) => r.status === 'done'), [d]) : null;
+  const todayKey = dayKey(now);
+  const gridKeys = new Set(grid.map(dayKey));
+  const resolvedActiveDay = activeDay && gridKeys.has(activeDay)
+    ? activeDay
+    : defaultActiveDay(grid, year, month, todayKey);
+  return renderDayCell({
+    d,
+    items: activeBuckets[day] ?? [],
+    tombs: tombBuckets?.[day] ?? [],
+    todayKey,
+    month,
+    expandedDay,
+    resolvedActiveDay,
+    now,
+  });
+}
+
 /**
  * @param {object} o
  * @param {object[]} o.reminders all reminders
@@ -52,49 +124,16 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
 
   const cells = grid.map((d) => {
     const key = dayKey(d);
-    const items = activeBuckets[key];
-    const tombs = tombBuckets?.[key] ?? [];
-    const isToday = key === todayKey;
-    const canSummon = key >= todayKey; // YYYY-MM-DD compares in date order
-    const outside = d.getMonth() !== month;
-    const expanded = expandedDay === key;
-    const shown = expanded ? items : items.slice(0, VISIBLE_PER_DAY);
-    const hidden = items.length - shown.length;
-    const listId = `cal-list-${key}`;
-    const isActive = key === resolvedActiveDay;
-    const tabIndex = isActive ? '0' : '-1';
-    const focusableCell = !canSummon && shown.length === 0;
-
-    const dateDetails = [
-      dayLong.format(d),
-      isToday ? 'today' : '',
-      plural(items.length, 'reminder', 'reminders'),
-      tombs.length ? plural(tombs.length, 'banished ghost', 'banished ghosts') : '',
-      canSummon ? 'summon ghost' : '',
-    ].filter(Boolean).join(', ');
-
-    const dateControl = canSummon
-      ? `<button type="button" class="cal-date" data-action="cal-day" data-day="${key}" tabindex="${tabIndex}">${d.getDate()}${srOnly(`, ${dateDetails}`)}</button>`
-      : `<span class="cal-date"${focusableCell && isActive ? ' tabindex="0"' : ''}>${d.getDate()}${srOnly(`, ${dateDetails}`)}</span>`;
-
-    const more = hidden > 0
-      ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="false"
-          aria-controls="${listId}">+${hidden} more</button>`
-      : expanded && items.length > VISIBLE_PER_DAY
-        ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="true"
-            aria-controls="${listId}">Show less</button>`
-        : '';
-
-    return `<div class="cal-day${isToday ? ' is-today' : ''}${outside ? ' is-outside' : ''}${canSummon ? ' can-summon' : ''}"
-      role="gridcell"${!canSummon ? ' aria-readonly="true"' : ''} data-day="${key}"
-      ${isToday ? 'aria-current="date"' : ''} ${canSummon ? 'data-action="cal-day"' : ''}>
-      ${dateControl}
-      ${shown.length || tombs.length ? `<ul class="cal-items" id="${listId}">
-        ${shown.map((r) => reminderItem(r, now, tabIndex)).join('')}
-        ${tombs.map(tombItem).join('')}
-      </ul>` : ''}
-      ${more}
-    </div>`;
+    return renderDayCell({
+      d,
+      items: activeBuckets[key],
+      tombs: tombBuckets?.[key] ?? [],
+      todayKey,
+      month,
+      expandedDay,
+      resolvedActiveDay,
+      now,
+    });
   });
 
   const rows = [];

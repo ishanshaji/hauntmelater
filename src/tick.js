@@ -53,6 +53,7 @@ export function runTickPass({
   let stageUpdates = null;
   const sigParts = includeSignature ? new Array(entries.length) : null;
   const overlayIds = includeSignature ? [] : null;
+  const overlayReminders = includeSignature ? [] : null;
   let openedPos = -1;
 
   for (let i = 0; i < entries.length; i += 1) {
@@ -88,6 +89,7 @@ export function runTickPass({
         if (until === undefined || until <= now) {
           if (r.id === openedId) openedPos = overlayIds.length;
           overlayIds.push(r.id);
+          overlayReminders.push(r);
         }
       }
       sigParts[i] = `${r.id}:${level}:${stage}:${dueGroupOf(dueMs, now, bounds)}`;
@@ -95,15 +97,54 @@ export function runTickPass({
   }
 
   let signature = null;
+  let stateSignature = null;
+  let overlaySignature = null;
   if (includeSignature) {
     if (openedPos > 0) {
       const [opened] = overlayIds.splice(openedPos, 1);
       overlayIds.unshift(opened);
+      const [openedReminder] = overlayReminders.splice(openedPos, 1);
+      overlayReminders.unshift(openedReminder);
     }
-    signature = `${sigParts.join(',')}|${overlayIds.join(',')}`;
+    stateSignature = sigParts.join(',');
+    overlaySignature = overlayIds.join(',');
+    signature = `${stateSignature}|${overlaySignature}`;
   }
 
-  return { maxLevel, stageUpdates, loudest, overlayIds, signature };
+  return { maxLevel, stageUpdates, loudest, overlayIds, overlayReminders, stateSignature, overlaySignature, signature };
+}
+
+/**
+ * Whether a background tick's reminder-state signature change affects `#main-content`
+ * on the active view. Views that never display live active-reminder state (Settings,
+ * Graveyard, and Grimoire without an open page containing an active Ghost_Block) skip
+ * rebuilding `#main-content`.
+ *
+ * @param {object} o
+ * @param {string} o.view current view name
+ * @param {object|null} [o.openPage] currently open Grimoire page, or null
+ * @param {{entries: Array<{r: object}>}|null} [o.activeIndex] cached active reminder index
+ * @returns {boolean}
+ */
+export function viewNeedsReminderTick({ view, openPage = null, activeIndex = null }) {
+  if (view === 'settings' || view === 'graveyard') return false;
+  if (view === 'pages') {
+    if (!openPage || !Array.isArray(openPage.blocks) || !openPage.blocks.length) return false;
+    const entries = activeIndex?.entries;
+    if (!entries || !entries.length) return false;
+    let activeIds = null;
+    for (let i = 0; i < openPage.blocks.length; i += 1) {
+      const b = openPage.blocks[i];
+      if (b?.kind !== 'ghost' || !b.reminderId) continue;
+      if (!activeIds) {
+        activeIds = new Set();
+        for (let j = 0; j < entries.length; j += 1) activeIds.add(entries[j].r.id);
+      }
+      if (activeIds.has(b.reminderId)) return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 /**

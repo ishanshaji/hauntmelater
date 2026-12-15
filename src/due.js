@@ -97,6 +97,35 @@ export function groupByDue(activeList, now) {
   return result;
 }
 
+/**
+ * Bucket pre-sorted `activeIndex.entries` (`{ r, dueMs }`) into Due_Groups in a single O(N) pass
+ * without re-parsing `dueAt` or re-sorting. Preserves `entries` order within each group and places
+ * any non-finite `dueMs` entries at the end of `Later`, matching `groupByDue()`.
+ *
+ * @param {Array<{r: object, dueMs: number}>} entries pre-sorted active index entries
+ * @param {number} now current time in ms
+ * @returns {{Overdue: object[], Today: object[], Tomorrow: object[], 'This week': object[], Later: object[]}}
+ */
+export function groupByDueEntries(entries, now) {
+  const groups = Object.fromEntries(DUE_GROUPS.map((g) => [g, []]));
+  const bounds = dayBoundaries(now);
+  let invalidLater = null;
+  for (let i = 0; i < (entries?.length ?? 0); i += 1) {
+    const entry = entries[i];
+    const ms = entry?.dueMs;
+    if (!Number.isFinite(ms)) {
+      if (!invalidLater) invalidLater = [];
+      invalidLater.push(entry.r);
+    } else {
+      groups[dueGroupOf(ms, now, bounds)].push(entry.r);
+    }
+  }
+  if (invalidLater) {
+    for (let i = 0; i < invalidLater.length; i += 1) groups.Later.push(invalidLater[i]);
+  }
+  return groups;
+}
+
 // ---------------------------------------------------------------------------
 // Search and type filter (Requirements 5.3, 5.4, 5.7)
 // ---------------------------------------------------------------------------
@@ -124,6 +153,33 @@ export function filterReminders(list, { text = '', type = null } = {}) {
     const note = String(reminder?.note ?? '').toLowerCase();
     return title.includes(needle) || note.includes(needle);
   });
+}
+
+/**
+ * Filter pre-sorted `activeIndex.entries` (`{ r, dueMs }`) using the exact same rules as
+ * `filterReminders`, preserving both entry order and pre-parsed `dueMs`.
+ *
+ * @param {Array<{r: object, dueMs: number}>} entries
+ * @param {{text?: string, type?: string|null}} [filter]
+ * @returns {Array<{r: object, dueMs: number}>}
+ */
+export function filterActiveEntries(entries, { text = '', type = null } = {}) {
+  const needle = String(text ?? '').trim().toLowerCase();
+  const anyType = type === null || type === undefined || type === '' || type === 'all';
+  if (!needle && anyType) return entries ?? [];
+  const out = [];
+  for (let i = 0; i < (entries?.length ?? 0); i += 1) {
+    const entry = entries[i];
+    const reminder = entry?.r;
+    if (!anyType && reminder?.type !== type) continue;
+    if (needle) {
+      const title = String(reminder?.title ?? '').toLowerCase();
+      const note = String(reminder?.note ?? '').toLowerCase();
+      if (!title.includes(needle) && !note.includes(needle)) continue;
+    }
+    out.push(entry);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
