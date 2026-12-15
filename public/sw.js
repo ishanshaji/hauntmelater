@@ -1,5 +1,5 @@
-const SHELL_CACHE = 'hml-v4';
-const RUNTIME_CACHE = 'hml-runtime-v4';
+const SHELL_CACHE = 'hml-v5';
+const RUNTIME_CACHE = 'hml-runtime-v5';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE]);
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/icon.svg',
@@ -26,6 +26,20 @@ async function cacheShell() {
   // Vite fingerprints the entry script and stylesheet on every production build.
   const bundles = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(([, url]) => url);
   await cache.addAll(bundles);
+  // Precache fingerprinted WOFF2 font assets referenced by bundled stylesheets.
+  const fontUrls = new Set();
+  for (const bundle of bundles) {
+    if (!bundle.endsWith('.css')) continue;
+    const cssRes = await cache.match(bundle);
+    if (!cssRes) continue;
+    const css = await cssRes.text();
+    for (const [, url] of css.matchAll(/url\(["']?(\/assets\/[^"')?#]+\.woff2)["']?\)/g)) {
+      fontUrls.add(url);
+    }
+  }
+  if (fontUrls.size > 0) {
+    await cache.addAll([...fontUrls]);
+  }
   await self.skipWaiting();
 }
 
