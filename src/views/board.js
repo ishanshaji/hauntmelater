@@ -1,7 +1,9 @@
 // Haunted kanban Board (Requirement 15). Returns an HTML string; main.js owns state, drag and drop
 // and the Move to menu. Column membership and sort order come from the pure module src/board.js.
 
-import { COLUMNS, boardModel } from '../board.js';
+import '../styles/board.css';
+import { COLUMNS, boardModel, columnOf, setProgress } from '../board.js';
+export { COLUMNS, columnOf, setProgress };
 import { TYPES, STAGE_NAMES, hauntLevel, timeStage, formatCountdown } from '../logic.js';
 import { ghostPortrait } from '../ghosts.js';
 import { RECURRENCE_LABELS, isRecurring } from '../recurrence.js';

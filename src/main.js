@@ -7,8 +7,6 @@ import {
   loadReminders, saveReminders, loadPages, savePages, loadSettings, saveSettings, clearAll, newId,
   defaultSettings, migrate,
 } from './store.js';
-import { buildBackup, validateBackup, importMerge, importReplace } from './backup.js';
-import { buildCalendar, icsFileName } from './ics.js';
 import { ghostPortrait, tombstoneSvg } from './ghosts.js';
 import { sounds } from './audio.js';
 import { planCue, cueVolume, STAGE_CLIPS, ambienceVolumeForLevel } from './sound.js';
@@ -20,26 +18,74 @@ import {
 } from './tick.js';
 import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
 import { viewFromHash, hashFor, titleFor } from './router.js';
-import {
-  dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
-} from './calendar.js';
-
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
-import { calendarView } from './views/calendar.js';
 import { ghostGallery } from './views/home.js';
-import { playBanish, playTyping, playMemory } from './views/games.js';
-import { ARCADE_GAMES, normalizeBestScores, recordBest, bestLabel } from './arcade.js';
-import {
-  newPage, insertBlockAfter, deleteBlock, moveBlock, convertPrefix, descendants, DEFAULT_PAGE_TITLE, PAGE_ICONS,
-  breadcrumb, canMovePage, movePage, toGhostBlock,
-} from './pages.js';
-import { pagesView, TITLE_MAX } from './views/pages.js';
-import { COLUMNS, columnOf, setProgress } from './board.js';
-import { boardView } from './views/board.js';
 import {
   DUE_GROUPS, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+
+/** Cached dynamic import() loader that deduplicates in-flight loads and clears failures for retry. */
+function createLazyLoader(load) {
+  let cached = null;
+  let pending = null;
+  return {
+    get: () => cached,
+    load() {
+      if (cached) return Promise.resolve(cached);
+      if (!pending) {
+        pending = load().then(
+          (mod) => {
+            cached = mod;
+            pending = null;
+            return mod;
+          },
+          (err) => {
+            pending = null;
+            throw err;
+          },
+        );
+      }
+      return pending;
+    },
+  };
+}
+
+const calendarLoader = createLazyLoader(() => import('./views/calendar.js'));
+const boardLoader = createLazyLoader(() => import('./views/board.js'));
+const pagesLoader = createLazyLoader(() => import('./views/pages.js'));
+const gamesLoader = createLazyLoader(async () => {
+  const [gamesView, arcade] = await Promise.all([import('./views/games.js'), import('./arcade.js')]);
+  return { ...gamesView, ...arcade };
+});
+const settingsLoader = createLazyLoader(async () => {
+  const [arcade] = await Promise.all([import('./arcade.js'), import('./styles/settings.css')]);
+  return arcade;
+});
+const graveyardLoader = createLazyLoader(async () => {
+  await import('./styles/graveyard.css');
+  return { ready: true };
+});
+const backupLoader = createLazyLoader(() => import('./backup.js'));
+const icsLoader = createLazyLoader(() => import('./ics.js'));
+
+const VIEW_LABELS = {
+  home: 'Home',
+  calendar: 'Calendar',
+  board: 'Board',
+  pages: 'Pages',
+  graveyard: 'Graveyard',
+  settings: 'Settings',
+};
+
+function loaderForView(name) {
+  if (name === 'calendar') return calendarLoader;
+  if (name === 'board') return boardLoader;
+  if (name === 'pages') return pagesLoader;
+  if (name === 'graveyard') return graveyardLoader;
+  if (name === 'settings') return settingsLoader;
+  return null;
+}
 
 const DISCLOSURE_TRIGGER_SELECTOR = [
   '[data-action="snooze-menu"][aria-expanded="true"]',
@@ -96,6 +142,8 @@ let boardDragging = null; // id of the Board card being dragged; the tick does n
 let homeFilter = { text: '', type: 'all' }; // home search text and type chip (5.3, 5.4), in memory only
 let importChoice = null; // { value, fileName } while the Merge / Replace dialog is open (1.4)
 let backupStatus = { text: '', error: false }; // last Export / Import message in Settings (1.3)
+let navToken = 0; // monotonic navigation guard so stale async chunks never overwrite a newer route
+let routeError = null; // { view } when an off-initial route chunk fails to load offline
 
 const now = () => Date.now() + timeOffset;
 const gentle = () => settings.gentleMode || !!reduceMotionMQ?.matches;
@@ -130,16 +178,33 @@ function localDateStamp(ms) {
 }
 
 /** Export reminders, pages and settings as haunt-me-later-backup-YYYY-MM-DD.json (Req 1.1). */
-function exportBackup() {
+async function exportBackup() {
+  let backupMod;
+  try {
+    backupMod = await backupLoader.load();
+  } catch {
+    const msg = "Couldn't load backup tools while offline. Reconnect and try again.";
+    setBackupStatus(msg, true);
+    showToast(msg);
+    return false;
+  }
   const stamp = Date.now();
-  downloadJson(buildBackup(reminders, pages, settings, stamp), `haunt-me-later-backup-${localDateStamp(stamp)}.json`);
+  downloadJson(backupMod.buildBackup(reminders, pages, settings, stamp), `haunt-me-later-backup-${localDateStamp(stamp)}.json`);
+  return true;
 }
 
 /** Download one Active_Reminder as an .ics file so the OS calendar alerts while the App is closed (3.1). */
-function exportToCalendar(id) {
+async function exportToCalendar(id) {
   const r = reminders.find((x) => x.id === id && x.status === 'active');
   if (!r) return;
-  downloadText(buildCalendar(r, now()), 'text/calendar;charset=utf-8', icsFileName(r.title));
+  let icsMod;
+  try {
+    icsMod = await icsLoader.load();
+  } catch {
+    showToast("Couldn't load calendar export while offline. Reconnect and try again.");
+    return;
+  }
+  downloadText(icsMod.buildCalendar(r, now()), 'text/calendar;charset=utf-8', icsMod.icsFileName(r.title));
   announce(`Calendar file for “${r.title}” downloaded. Open it to add the ghost to your calendar.`);
 }
 
@@ -201,7 +266,7 @@ function setBackupStatus(text, error = false) {
 }
 
 /** Read the chosen file, validate it, and open the Merge / Replace dialog. Nothing is stored here (1.2, 1.3). */
-function readBackupFile(input) {
+async function readBackupFile(input) {
   const file = input.files?.[0];
   input.value = ''; // picking the same file again still fires change
   if (!file) return;
@@ -209,10 +274,17 @@ function readBackupFile(input) {
     setBackupStatus('This file is too large to be a Haunt Me Later backup. Nothing changed.', true);
     return;
   }
+  let backupMod;
+  try {
+    backupMod = await backupLoader.load();
+  } catch {
+    setBackupStatus("Couldn't load backup tools while offline. Reconnect and try again.", true);
+    return;
+  }
   const reader = new FileReader();
   reader.onerror = () => setBackupStatus("Couldn't read that file. Nothing changed.", true);
   reader.onload = () => {
-    const result = validateBackup(String(reader.result ?? ''));
+    const result = backupMod.validateBackup(String(reader.result ?? ''));
     if (!result.ok) {
       setBackupStatus(`Import failed: ${result.error} Nothing changed.`, true);
       return;
@@ -225,7 +297,7 @@ function readBackupFile(input) {
 }
 
 /** Imported settings over the defaults, with values the app depends on kept in range (1.6). */
-function importedSettings(s) {
+function importedSettings(s, normalizeBestScores) {
   const volume = Math.round(Number(s.masterVolume) / 10) * 10;
   return {
     ...defaultSettings,
@@ -250,7 +322,16 @@ function cancelImport() {
 }
 
 /** Write the chosen import: Merge keeps stored copies and settings (1.5); Replace swaps everything (1.6). */
-function applyImport(mode) {
+async function applyImport(mode) {
+  if (!importChoice) return;
+  let backupMod;
+  let arcadeMod;
+  try {
+    [backupMod, arcadeMod] = await Promise.all([backupLoader.load(), settingsLoader.load()]);
+  } catch {
+    setBackupStatus("Couldn't load backup tools while offline. Reconnect and try again.", true);
+    return;
+  }
   if (!importChoice) return;
   const incoming = importChoice.value;
   const before = { reminders: reminders.length, pages: pages.length };
@@ -259,15 +340,15 @@ function applyImport(mode) {
   dismissUndo(); // an older Undo would silently revert the import
   let message;
   if (mode === 'replace') {
-    const next = importReplace(incoming);
+    const next = backupMod.importReplace(incoming);
     reminders = migrate(next.reminders).list;
     pages = next.pages;
-    settings = importedSettings(next.settings);
+    settings = importedSettings(next.settings, arcadeMod.normalizeBestScores);
     hiddenUntil = {};
     refusedId = null;
     message = `The backup rises. ${reminders.length} ${reminders.length === 1 ? 'ghost' : 'ghosts'} restored.`;
   } else {
-    const next = importMerge({ reminders, pages }, { reminders: migrate(incoming.reminders).list, pages: incoming.pages });
+    const next = backupMod.importMerge({ reminders, pages }, { reminders: migrate(incoming.reminders).list, pages: incoming.pages });
     reminders = next.reminders;
     pages = next.pages;
     const added = reminders.length - before.reminders + pages.length - before.pages;
@@ -673,14 +754,16 @@ function graveyardView() {
 }
 
 function renderCalendar() {
+  const cal = calendarLoader.get();
+  if (!cal) return routeFallbackView('calendar');
   const today = new Date(now());
   const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
-  const grid = monthGrid(year, month);
-  const activeDay = calActiveDay && grid.some((d) => dayKey(d) === calActiveDay)
+  const grid = cal.monthGrid(year, month);
+  const activeDay = calActiveDay && grid.some((d) => cal.dayKey(d) === calActiveDay)
     ? calActiveDay
-    : defaultActiveDay(grid, year, month, dayKey(today));
+    : cal.defaultActiveDay(grid, year, month, cal.dayKey(today));
   calActiveDay = activeDay;
-  return calendarView({
+  return cal.calendarView({
     reminders, now: now(), year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded, activeDay,
   });
 }
@@ -707,18 +790,22 @@ function moveCalendarActiveDay(nextKey) {
 
 /** Previous/Next step the shown month by `delta`; Today (delta null) returns to the current month (16.1). */
 function moveCalendar(delta, focusSelector) {
+  const cal = calendarLoader.get();
+  if (!cal) return;
   const today = new Date(now());
   const base = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
   const d = delta === null ? today : new Date(base.year, base.month + delta, 1);
   calMonth = { year: d.getFullYear(), month: d.getMonth() };
   calExpanded = null;
-  calActiveDay = delta === null ? dayKey(today) : null;
+  calActiveDay = delta === null ? cal.dayKey(today) : null;
   render();
   app.querySelector(focusSelector)?.focus({ preventScroll: true });
 }
 
 /** Empty-area selection of a Day_Cell dated today or later opens Summon for that day (16.4). */
 function summonOnDay(key) {
+  const cal = calendarLoader.get();
+  if (!cal) return;
   const [y, m, d] = key.split('-').map(Number);
   const day = new Date(y, m - 1, d);
   if (!Number.isFinite(day.getTime()) || key < localDateStamp(now())) return;
@@ -726,7 +813,7 @@ function summonOnDay(key) {
   editingId = 'new';
   summonType = null;
   summonDraft = null;
-  summonAt = { day: key, dueAt: newReminderTimeFor(day, now()) };
+  summonAt = { day: key, dueAt: cal.newReminderTimeFor(day, now()) };
   summonBlock = null;
   formErrors = {};
   render();
@@ -740,6 +827,8 @@ function settingSwitch(key) {
 }
 
 function settingsView() {
+  const arcade = settingsLoader.get();
+  if (!arcade) return routeFallbackView('settings');
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
   return `<div class="settings">
     <h1 id="view-title" tabindex="-1">Settings</h1>
@@ -780,9 +869,9 @@ function settingsView() {
       <h2 id="arcade-title">Haunted Arcade</h2>
       <div class="setting-panel">
         <p class="row arcade-intro dim">Practice games. No ghost is harmed, and no reminder changes.</p>
-        ${ARCADE_GAMES.map((g) => `
+        ${arcade.ARCADE_GAMES.map((g) => `
         <div class="row arcade-row"><span><strong>${esc(g.name)}</strong><br><span class="dim">${esc(g.blurb)}</span><br>
-          <span class="arcade-best" id="arcade-best-${g.id}">${esc(bestLabel(g.id, settings.bestScores))}</span></span>
+          <span class="arcade-best" id="arcade-best-${g.id}">${esc(arcade.bestLabel(g.id, settings.bestScores))}</span></span>
           <button type="button" class="btn small" id="arcade-play-${g.id}" data-action="arcade-play" data-game="${g.id}"
             aria-label="Play ${esc(g.name)}" aria-describedby="arcade-best-${g.id}">Play</button></div>`).join('')}
       </div>
@@ -983,6 +1072,41 @@ function syncTitle() {
   });
 }
 
+function routeFallbackView(name) {
+  const label = VIEW_LABELS[name] ?? 'View';
+  if (routeError?.view === name) {
+    return `<section class="route-status" aria-labelledby="view-title">
+      <h1 id="view-title" tabindex="-1">${esc(label)}</h1>
+      <div class="empty route-error" role="alert">
+        <p>Couldn’t load ${esc(label)} while offline. Reconnect and try again.</p>
+        <button type="button" class="btn small primary" data-action="retry-view">Retry</button>
+      </div>
+    </section>`;
+  }
+  return `<section class="route-status" role="status" aria-live="polite" aria-labelledby="view-title">
+    <h1 id="view-title" tabindex="-1">${esc(label)}</h1>
+    <p class="empty">Summoning ${esc(label)}…</p>
+  </section>`;
+}
+
+function renderActiveView() {
+  if (view === 'home') return homeView();
+  if (routeError?.view === view) return routeFallbackView(view);
+  if (view === 'calendar') return renderCalendar();
+  if (view === 'board') {
+    const board = boardLoader.get();
+    return board ? board.boardView({ reminders, now: now(), openMenu: boardMenuId }) : routeFallbackView('board');
+  }
+  if (view === 'pages') {
+    const pg = pagesLoader.get();
+    return pg ? pg.pagesView({ pages, openPageId, expanded: pageTreeOpen, reminders, now: now() }) : routeFallbackView('pages');
+  }
+  if (view === 'graveyard') {
+    return graveyardLoader.get() ? graveyardView() : routeFallbackView('graveyard');
+  }
+  return settingsView();
+}
+
 function render() {
   applyPreferences();
   syncTitle();
@@ -992,11 +1116,7 @@ function render() {
     todayEl = null;
     return;
   }
-  const main = view === 'home' ? homeView()
-    : view === 'calendar' ? renderCalendar()
-      : view === 'board' ? boardView({ reminders, now: now(), openMenu: boardMenuId })
-      : view === 'pages' ? pagesView({ pages, openPageId, expanded: pageTreeOpen, reminders, now: now() })
-        : view === 'graveyard' ? graveyardView() : settingsView();
+  const main = renderActiveView();
   const haunting = overlay();
   app.innerHTML = `
     <div class="app-frame" ${editingId || haunting || importChoice ? 'inert' : ''}>
@@ -1038,13 +1158,35 @@ function syncHash(replace = false) {
   else location.hash = hash;
 }
 
-// Switches view, renders once and moves focus to the new view's heading.
-function showView(next) {
+// Switches view, loads its chunk on demand, renders once and moves focus to the new view's heading.
+async function showView(next) {
   flushPageSave();
+  const token = ++navToken;
   view = next;
   openPageId = null; // the Pages tab always opens on the page list
   boardMenuId = null;
-  if (exorcising || gaming) return; // the exorcise animation or Mini_Game renders when it finishes
+  routeError = null;
+  const loader = loaderForView(next);
+  if (exorcising || gaming) {
+    loader?.load().catch(() => {});
+    return; // the exorcise animation or Mini_Game renders when it finishes
+  }
+  if (loader && !loader.get()) {
+    render();
+    try {
+      await loader.load();
+    } catch {
+      if (token !== navToken || view !== next) return;
+      routeError = { view: next };
+      render();
+      if (!editingId && !app.querySelector('.overlay')) {
+        window.scrollTo(0, 0);
+        app.querySelector('#view-title')?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (token !== navToken || view !== next || exorcising || gaming) return;
+  }
   render();
   if (editingId || app.querySelector('.overlay')) return; // render() already placed focus
   window.scrollTo(0, 0);
@@ -1224,10 +1366,12 @@ function submitForm(form) {
  * A block that was deleted or changed kind while the form was open is left alone.
  */
 function linkGhostBlock({ pageId, blockId }, reminderId) {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const page = pages.find((p) => p.id === pageId);
   if (!page?.blocks.some((b) => b.id === blockId && b.kind === 'todo')) return;
   cancelPageSave(); // persistPages below writes every pending edit too
-  const next = { ...page, blocks: toGhostBlock(page.blocks, blockId, reminderId), updatedAt: new Date(now()).toISOString() };
+  const next = { ...page, blocks: pg.toGhostBlock(page.blocks, blockId, reminderId), updatedAt: new Date(now()).toISOString() };
   pages = pages.map((p) => (p.id === pageId ? next : p));
   persistPages();
   announce('The to-do rose as a ghost.');
@@ -1290,15 +1434,22 @@ function gameSound(name) {
 async function runRitualGame(reminder, { title, game: choice = settings.ritualGame } = {}) {
   gaming = true;
   try {
+    let gamesMod;
+    try {
+      gamesMod = await gamesLoader.load();
+    } catch {
+      showToast("Couldn't load the mini-game while offline. Reconnect and try again.");
+      return 'skip';
+    }
     const ghost = TYPES[reminder.type]?.ghost ?? 'the ghost';
     const game = choice === 'typing'
-      ? playTyping({
+      ? gamesMod.playTyping({
         title: reminder.title,
         heading: title ?? `Exorcise ${ghost}`,
         gentle: gentle(),
         sound: gameSound,
       })
-      : playBanish({
+      : gamesMod.playBanish({
         hauntLevel: hauntLevel(reminder, now()),
         gentle: gentle(),
         seed: Date.now(),
@@ -1320,16 +1471,24 @@ async function runRitualGame(reminder, { title, game: choice = settings.ritualGa
  * A practice win that beats the stored best is saved to settings.bestScores and announced.
  */
 async function runArcadeGame(game) {
-  if (gaming || exorcising || !ARCADE_GAMES.some((g) => g.id === game)) return;
+  if (gaming || exorcising) return;
   gaming = true;
   let outcome = { result: 'skip', score: 0 };
+  let gamesMod;
   try {
+    try {
+      gamesMod = await gamesLoader.load();
+    } catch {
+      showToast("Couldn't load the mini-game while offline. Reconnect and try again.");
+      return;
+    }
+    if (!gamesMod.ARCADE_GAMES.some((g) => g.id === game)) return;
     const opts = { gentle: gentle(), sound: gameSound };
     const play = game === 'typing'
-      ? playTyping({ ...opts, practice: true, heading: 'Practice the incantation' })
+      ? gamesMod.playTyping({ ...opts, practice: true, heading: 'Practice the incantation' })
       : game === 'memory'
-        ? playMemory({ ...opts, seed: Date.now(), title: 'Match the ghosts' })
-        : playBanish({ ...opts, practice: true, seed: Date.now(), title: 'Banish practice', shortcutsOn: settings.shortcutsOn });
+        ? gamesMod.playMemory({ ...opts, seed: Date.now(), title: 'Match the ghosts' })
+        : gamesMod.playBanish({ ...opts, practice: true, seed: Date.now(), title: 'Banish practice', shortcutsOn: settings.shortcutsOn });
     app.inert = true; // after the dialog took focus, so the Play button is remembered as opener
     outcome = await play;
   } finally {
@@ -1338,7 +1497,7 @@ async function runArcadeGame(game) {
   }
   let isNew = false;
   if (outcome.result === 'win') {
-    const next = recordBest(settings.bestScores, game, outcome.score);
+    const next = gamesMod.recordBest(settings.bestScores, game, outcome.score);
     isNew = next.isNew;
     if (isNew) {
       settings = { ...settings, bestScores: next.bestScores };
@@ -1347,7 +1506,7 @@ async function runArcadeGame(game) {
   }
   settleAfterGame(`#arcade-play-${game}`);
   if (isNew) {
-    const unit = ARCADE_GAMES.find((g) => g.id === game).unit;
+    const unit = gamesMod.ARCADE_GAMES.find((g) => g.id === game).unit;
     announce(`New best! ${outcome.score} ${game === 'memory' && outcome.score === 1 ? 'turn' : unit}.`);
   }
 }
@@ -1517,9 +1676,11 @@ function doHideOverlay(id) {
  * a pending Exorcise Undo. Snooze state is untouched, so a move never adds anger.
  */
 function moveBoardCard(id, to) {
+  const board = boardLoader.get();
+  if (!board) return;
   const r = reminders.find((x) => x.id === id && x.status === 'active');
-  if (!r || !COLUMNS.includes(to)) return;
-  const from = columnOf(r, now());
+  if (!r || !board.COLUMNS.includes(to)) return;
+  const from = board.columnOf(r, now());
   boardMenuId = null;
   if (to === from) return;
   if (to === 'Banished') {
@@ -1527,7 +1688,7 @@ function moveBoardCard(id, to) {
     doExorcise(id);
     return;
   }
-  reminders = setProgress(reminders, id, to === 'Haunting' ? 'doing' : 'todo');
+  reminders = board.setProgress(reminders, id, to === 'Haunting' ? 'doing' : 'todo');
   invalidateActiveIndex();
   persist();
   render();
@@ -1707,6 +1868,8 @@ function normalizeBlock(el) {
 function onBlockInput(el) {
   normalizeBlock(el);
   const id = el.dataset.block;
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const text = blockText(el);
   let converted = null;
   const page = updateOpenPage((p) => ({
@@ -1715,7 +1878,7 @@ function onBlockInput(el) {
       if (b.id !== id) return b;
       const typed = { ...b, text };
       if (composing) return typed;
-      const next = convertPrefix(typed);
+      const next = pg.convertPrefix(typed);
       if (next.kind !== typed.kind) converted = next;
       return next;
     }),
@@ -1733,13 +1896,15 @@ function onBlockInput(el) {
   if (!nextId) {
     const fresh = newTextBlock();
     nextId = fresh.id;
-    updateOpenPage((p) => ({ ...p, blocks: insertBlockAfter(p.blocks, index, fresh) }));
+    updateOpenPage((p) => ({ ...p, blocks: pg.insertBlockAfter(p.blocks, index, fresh) }));
   }
   renderPage(() => focusBlock(nextId, 0));
 }
 
 /** Removes a block (not the last one left) and focuses the end of the previous block (13.5). */
 function removeBlock(id) {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const page = openPage();
   if (!page) return;
   const index = page.blocks.findIndex((b) => b.id === id);
@@ -1751,17 +1916,19 @@ function removeBlock(id) {
     return;
   }
   const target = index > 0 ? page.blocks[index - 1].id : page.blocks[1].id;
-  updateOpenPage((p) => ({ ...p, blocks: deleteBlock(p.blocks, id) }));
+  updateOpenPage((p) => ({ ...p, blocks: pg.deleteBlock(p.blocks, id) }));
   renderPage(() => focusBlock(target, index > 0 ? Infinity : 0));
 }
 
 /** Move up/down (13.7). `refocus` puts focus back on the moved block or the pressed control. */
 function shiftBlock(id, dir, refocus) {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   if (dir !== 'up' && dir !== 'down') return;
   const page = openPage();
   if (!page) return;
   const before = page.blocks.map((b) => b.id).join();
-  const blocks = moveBlock(page.blocks, id, dir);
+  const blocks = pg.moveBlock(page.blocks, id, dir);
   if (blocks.map((b) => b.id).join() === before) return; // already at the edge
   updateOpenPage((p) => ({ ...p, blocks }));
   renderPage(refocus);
@@ -1770,6 +1937,8 @@ function shiftBlock(id, dir, refocus) {
 
 /** Enter in a text block: split at the caret; at the end this inserts an empty text block (13.4). */
 function splitBlock(el) {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const id = el.dataset.block;
   const text = blockText(el);
   const caret = caretRange(el) ?? { start: text.length, end: text.length };
@@ -1777,23 +1946,26 @@ function splitBlock(el) {
   const page = updateOpenPage((p) => {
     const index = p.blocks.findIndex((b) => b.id === id);
     const blocks = p.blocks.map((b) => (b.id === id ? { ...b, text: text.slice(0, caret.start) } : b));
-    return { ...p, blocks: insertBlockAfter(blocks, index, fresh) };
+    return { ...p, blocks: pg.insertBlockAfter(blocks, index, fresh) };
   });
   if (page) renderPage(() => focusBlock(fresh.id, 0));
 }
 
 function insertTextBlockAfter(id) {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const fresh = newTextBlock();
   const page = updateOpenPage((p) => ({
-    ...p, blocks: insertBlockAfter(p.blocks, p.blocks.findIndex((b) => b.id === id), fresh),
+    ...p, blocks: pg.insertBlockAfter(p.blocks, p.blocks.findIndex((b) => b.id === id), fresh),
   }));
   if (page) renderPage(() => focusBlock(fresh.id, 0));
 }
 
 /** Title must be 1–120 characters (13.2). Returns the trimmed value, or null while invalid. */
 function checkTitle(input) {
+  const maxLen = pagesLoader.get()?.TITLE_MAX ?? 120;
   const value = input.value.trim();
-  const ok = value.length >= 1 && value.length <= TITLE_MAX;
+  const ok = value.length >= 1 && value.length <= maxLen;
   if (ok) input.removeAttribute('aria-invalid');
   else input.setAttribute('aria-invalid', 'true');
   const error = app.querySelector('#pg-title-error');
@@ -1836,7 +2008,9 @@ function restoreEditorFocus(f) {
 }
 
 function newGrimoirePage() {
-  const page = newPage(now(), newId());
+  const pg = pagesLoader.get();
+  if (!pg) return;
+  const page = pg.newPage(now(), newId());
   pages = [...pages, page];
   persistPages();
   openPageId = page.id;
@@ -1859,10 +2033,12 @@ function openGrimoirePage(id) {
 
 /** Add sub-page (14.1): a child of the open page, which then lists it under Sub-pages. */
 function newGrimoireSubPage() {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const parent = openPage();
   if (!parent) return;
   flushPageSave();
-  const page = newPage(now(), newId(), parent.id);
+  const page = pg.newPage(now(), newId(), parent.id);
   pages = [...pages, page];
   persistPages();
   pageTreeOpen.add(parent.id);
@@ -1887,12 +2063,14 @@ function togglePageTree(id) {
 
 /** Move under (14.4). A rejected move changes nothing and says why. */
 function moveGrimoirePage(select) {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const page = openPage();
   if (!page) return;
   const target = select.value === '' ? null : select.value;
   if ((page.parentId ?? null) === target) return;
   const error = app.querySelector('#pg-move-error');
-  if (!canMovePage(pages, page.id, target)) {
+  if (!pg.canMovePage(pages, page.id, target)) {
     select.value = page.parentId ?? '';
     const msg = 'A page cannot hide inside itself.';
     if (error) { error.textContent = msg; error.hidden = false; }
@@ -1900,7 +2078,7 @@ function moveGrimoirePage(select) {
     return;
   }
   cancelPageSave(); // persistPages below writes every pending edit too
-  pages = movePage(pages, page.id, target, now());
+  pages = pg.movePage(pages, page.id, target, now());
   persistPages();
   if (target) pageTreeOpen.add(target);
   render();
@@ -1911,10 +2089,11 @@ function moveGrimoirePage(select) {
 }
 
 function closeGrimoirePage() {
+  const pg = pagesLoader.get();
   const id = openPageId;
   flushPageSave();
   // Expand the ancestors so focus can return to this page's row in the tree.
-  if (id) breadcrumb(pages, id).slice(0, -1).forEach((p) => pageTreeOpen.add(p.id));
+  if (id && pg) pg.breadcrumb(pages, id).slice(0, -1).forEach((p) => pageTreeOpen.add(p.id));
   openPageId = null;
   render();
   if (editingId || app.querySelector('.overlay')) return;
@@ -1924,10 +2103,12 @@ function closeGrimoirePage() {
 
 /** Delete page: the page and every descendant go, with an Undo_Toast (13.12, 4.1, 4.2). */
 function deleteGrimoirePage() {
+  const pg = pagesLoader.get();
+  if (!pg) return;
   const page = openPage();
   if (!page) return;
   cancelPageSave(); // the save inside the action writes every pending edit too
-  const doomed = new Set([page.id, ...descendants(pages, page.id)]);
+  const doomed = new Set([page.id, ...pg.descendants(pages, page.id)]);
   withUndo(`Deleted “${page.title}”.`, () => {
     pages = pages.filter((p) => !doomed.has(p.id));
     persistPages();
@@ -1963,7 +2144,7 @@ app.addEventListener('change', (e) => {
     const id = el.dataset.block;
     updateOpenPage((p) => ({ ...p, blocks: p.blocks.map((b) => (b.id === id ? { ...b, checked: el.checked } : b)) }));
     el.closest('.pg-block')?.classList.toggle('is-checked', el.checked);
-  } else if (el.name === 'pg-icon' && PAGE_ICONS.includes(el.value)) {
+  } else if (el.name === 'pg-icon' && pagesLoader.get()?.PAGE_ICONS.includes(el.value)) {
     updateOpenPage((p) => ({ ...p, icon: el.value }));
     const current = app.querySelector('.pg-icon-current');
     if (current) current.textContent = el.value;
@@ -2037,7 +2218,7 @@ app.addEventListener('focusout', (e) => {
   const el = e.target;
   if (!el.closest?.('.pg-editor')) return;
   if (el.id === 'pg-title' && checkTitle(el) === null) {
-    const restored = openPage()?.title ?? DEFAULT_PAGE_TITLE;
+    const restored = openPage()?.title ?? pagesLoader.get()?.DEFAULT_PAGE_TITLE ?? 'Untitled grimoire';
     el.value = restored; // an empty title reverts to the last valid one
     checkTitle(el);
     syncTitle();
@@ -2070,6 +2251,9 @@ app.addEventListener('click', (e) => {
       if (!IMPLEMENTED_VIEWS.has(el.dataset.view)) break;
       showView(el.dataset.view);
       syncHash(); // the resulting hashchange sees the same view and does not render again
+      break;
+    case 'retry-view':
+      showView(view);
       break;
     case 'filter-type': {
       const type = el.dataset.type === 'all' || Object.hasOwn(TYPES, el.dataset.type) ? el.dataset.type : 'all';
@@ -2206,8 +2390,9 @@ app.addEventListener('click', (e) => {
     case 'test-sound': testSound(); break;
     case 'arcade-play': runArcadeGame(el.dataset.game); break;
     case 'export-backup':
-      exportBackup();
-      setBackupStatus('Backup downloaded. Keep it somewhere the ghosts can find it.');
+      exportBackup().then((ok) => {
+        if (ok) setBackupStatus('Backup downloaded. Keep it somewhere the ghosts can find it.');
+      });
       break;
     case 'import-apply': applyImport(el.dataset.mode === 'replace' ? 'replace' : 'merge'); break;
     case 'import-cancel': cancelImport(); break;
@@ -2248,6 +2433,10 @@ app.addEventListener('click', (e) => {
       settings.onboarded = true;
       persistSettings();
       const go = () => {
+        if (loaderForView(view) && !loaderForView(view).get()) {
+          showView(view);
+          return;
+        }
         render();
         window.scrollTo(0, 0);
         if (!app.querySelector('.overlay')) app.querySelector('#view-title')?.focus({ preventScroll: true });
@@ -2313,17 +2502,19 @@ app.addEventListener('keydown', (e) => {
   const cell = e.target.closest?.('.cal-day[data-day]');
   if (!cell || !cell.closest('.cal-grid')) return;
   if (e.altKey || e.ctrlKey || e.metaKey) return;
+  const cal = calendarLoader.get();
+  if (!cal) return;
   const key = cell.dataset.day;
   let next = null;
   switch (e.key) {
-    case 'ArrowLeft': next = stepCalendarDay(key, -1); break;
-    case 'ArrowRight': next = stepCalendarDay(key, 1); break;
-    case 'ArrowUp': next = stepCalendarDay(key, -7); break;
-    case 'ArrowDown': next = stepCalendarDay(key, 7); break;
-    case 'Home': next = rowBoundaryDay(key, 'start'); break;
-    case 'End': next = rowBoundaryDay(key, 'end'); break;
-    case 'PageUp': next = shiftMonthDay(key, -1); break;
-    case 'PageDown': next = shiftMonthDay(key, 1); break;
+    case 'ArrowLeft': next = cal.stepCalendarDay(key, -1); break;
+    case 'ArrowRight': next = cal.stepCalendarDay(key, 1); break;
+    case 'ArrowUp': next = cal.stepCalendarDay(key, -7); break;
+    case 'ArrowDown': next = cal.stepCalendarDay(key, 7); break;
+    case 'Home': next = cal.rowBoundaryDay(key, 'start'); break;
+    case 'End': next = cal.rowBoundaryDay(key, 'end'); break;
+    case 'PageUp': next = cal.shiftMonthDay(key, -1); break;
+    case 'PageDown': next = cal.shiftMonthDay(key, 1); break;
     default: return;
   }
   e.preventDefault();
@@ -2414,9 +2605,38 @@ tickScheduler = createTickScheduler({
   onHiddenBoundary: runHiddenBoundary,
   getNextBoundary: () => (settings.onboarded ? nextStageBoundary(getActiveIndex(), now()) : null),
 });
+function scheduleChunkPrefetch() {
+  if (navigator.connection?.saveData) return;
+  const loaders = [
+    calendarLoader, boardLoader, pagesLoader, graveyardLoader, settingsLoader, gamesLoader, backupLoader, icsLoader,
+  ];
+  const schedule = (fn, timeout) => (
+    typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(fn, { timeout })
+      : setTimeout(fn, timeout)
+  );
+  schedule(() => {
+    let i = 0;
+    const next = () => {
+      if (i >= loaders.length || navigator.connection?.saveData) return;
+      const loader = loaders[i++];
+      if (loader.get()) {
+        next();
+        return;
+      }
+      loader.load().catch(() => {}).finally(() => schedule(next, 2000));
+    };
+    next();
+  }, 1500);
+}
+
 syncHash(true);
 render();
 if (!document.hidden) tick();
 tickScheduler.start();
 onNotificationOpen(openReminder);
 document.addEventListener('visibilitychange', () => tickScheduler.onVisibilityChange());
+if (settings.onboarded && loaderForView(view) && !loaderForView(view).get()) {
+  showView(view);
+}
+scheduleChunkPrefetch();
