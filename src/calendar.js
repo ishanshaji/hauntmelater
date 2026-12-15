@@ -58,20 +58,37 @@ function defaultField(reminder) {
  * active reminders and `completedAt` for done ones.
  */
 export function bucketByDay(reminders, grid, field) {
-  const buckets = {};
-  for (const day of grid) buckets[dayKey(day)] = [];
+  if (!grid.length) return {};
 
-  const timeOf = (r) => new Date(r[field ?? defaultField(r)]).getTime();
+  const buckets = {};
+  let minMs = Infinity;
+  let maxMs = -Infinity;
+  for (const day of grid) {
+    const d = day instanceof Date ? day : new Date(day);
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    const dd = d.getDate();
+    const start = new Date(y, m, dd).getTime();
+    const end = new Date(y, m, dd + 1).getTime();
+    if (start < minMs) minMs = start;
+    if (end > maxMs) maxMs = end;
+    buckets[`${y}-${pad2(m + 1)}-${pad2(dd)}`] = [];
+  }
 
   for (const r of reminders) {
-    const t = timeOf(r);
-    if (!Number.isFinite(t)) continue;
+    const raw = r[field ?? defaultField(r)];
+    const t = typeof raw === 'string' ? Date.parse(raw) : new Date(raw).getTime();
+    if (!(t >= minMs && t < maxMs)) continue;
     const cell = buckets[dayKey(t)];
-    if (cell) cell.push(r);
+    if (cell) cell.push({ r, t });
   }
 
   for (const key of Object.keys(buckets)) {
-    buckets[key].sort((a, b) => timeOf(a) - timeOf(b) || String(a.id).localeCompare(String(b.id)));
+    const cell = buckets[key];
+    if (cell.length > 1) {
+      cell.sort((a, b) => a.t - b.t || String(a.r.id).localeCompare(String(b.r.id)));
+    }
+    for (let i = 0; i < cell.length; i++) cell[i] = cell[i].r;
   }
   return buckets;
 }
