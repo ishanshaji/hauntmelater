@@ -1,7 +1,11 @@
 // Calendar_View (Requirement 16). Returns an HTML string; main.js owns state and events.
 // Grid math and bucketing come from the pure module src/calendar.js.
 
-import { dayKey, monthGrid, bucketByDay } from '../calendar.js';
+import '../styles/calendar.css';
+import {
+  dayKey, monthGrid, bucketByDay, defaultActiveDay, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay,
+} from '../calendar.js';
+export { dayKey, monthGrid, defaultActiveDay, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay };
 import { hauntLevel, STAGE_NAMES } from '../logic.js';
 import { esc, srOnly } from './a11y.js';
 

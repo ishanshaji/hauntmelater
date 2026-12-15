@@ -8,7 +8,16 @@
 //   input.pg-check[data-block]        todo checkbox
 //   [data-action=pg-move|pg-del-block|pg-summon] block controls (pg-summon on todo blocks only)
 
-import { PAGE_ICONS, indexPages, descendantsFromIndex, breadcrumbFromMap, ghostBlockState } from '../pages.js';
+import '../styles/pages.css';
+import {
+  PAGE_ICONS, indexPages, descendantsFromIndex, breadcrumbFromMap, ghostBlockState,
+  newPage, insertBlockAfter, deleteBlock, moveBlock, convertPrefix, descendants, DEFAULT_PAGE_TITLE,
+  breadcrumb, canMovePage, movePage, toGhostBlock,
+} from '../pages.js';
+export {
+  PAGE_ICONS, newPage, insertBlockAfter, deleteBlock, moveBlock, convertPrefix, descendants, DEFAULT_PAGE_TITLE,
+  breadcrumb, canMovePage, movePage, toGhostBlock,
+};
 import { TYPES } from '../logic.js';
 import { ghostPortrait } from '../ghosts.js';
 

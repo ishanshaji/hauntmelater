@@ -1,0 +1,110 @@
+/* Mini_Games: Banish_Game dialog (Req 20). */
+.game-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: safe center;
+  padding: 16px;
+  overflow-y: auto;
+  background: #080b08e6;
+}
+.game-dialog {
+  width: min(100%, 440px);
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 16px 48px rgb(0 0 0 / .55);
+}
+.game-head h2 { font-family: var(--display); font-weight: 400; font-size: 1.9rem; line-height: 1.1; color: var(--paper); }
+.game-head p { margin-top: 4px; font-size: .875rem; }
+.game-stats { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 14px 0 10px; color: var(--muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.game-stat { display: inline-flex; align-items: baseline; gap: 5px; }
+.game-stats dt, .game-stats dd { margin: 0; }
+.game-stats strong { color: var(--ink); }
+.banish-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.banish-cell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  min-height: 72px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--paper);
+  touch-action: manipulation;
+}
+.banish-cell:not(:disabled):hover { border-color: var(--faint); }
+.banish-cell:disabled { opacity: .7; }
+.cell-num { position: absolute; top: 6px; left: 8px; color: var(--faint); font-size: .75rem; }
+.banish-cell .ghost { display: block; width: 58%; color: var(--paper); animation: ghost-flicker .8s ease-out; }
+.banish-cell .ghost svg { display: block; width: 100%; height: auto; }
+@keyframes ghost-flicker {
+  0% { opacity: 0; transform: scale(.7); }
+  20% { opacity: 1; }
+  30% { opacity: .35; }
+  45% { opacity: 1; transform: scale(1); }
+}
+.game-result { margin-top: 14px; }
+.game-verdict { font-family: var(--display); font-size: 1.4rem; color: var(--accent); }
+.game-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+:root[data-gentle="1"] .banish-cell .ghost,
+.game-layer[data-gentle="1"] .banish-cell .ghost { animation: none; }
+@media (prefers-reduced-motion: reduce) { .banish-cell .ghost { animation: none; } }
+
+/* Typing_Exorcism (Req 21). Correct characters: ectoplasm green plus underline, so not by color alone. */
+.incantation {
+  margin: 4px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ground);
+  color: var(--muted);
+  font-size: 1.125rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.incant-done { color: var(--ecto); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.typing-field { display: block; }
+.typing-field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid #596557;
+  border-radius: 7px;
+  background: var(--ground);
+  color: var(--ink);
+}
+.typing-field input[aria-invalid="true"] { border-color: var(--danger); }
+.typing-field input:disabled { opacity: .7; }
+
+/* Memory_Game (Req 22). 4 × 2 cards; a matched card gets a thicker accent border, not color alone. */
+.memory-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.memory-card {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  aspect-ratio: 3 / 4;
+  min-height: 84px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--paper);
+  touch-action: manipulation;
+}
+.memory-card:not(.is-up):hover { border-color: var(--faint); }
+.memory-back { font-family: var(--display); font-size: 1.75rem; color: var(--faint); }
+.memory-card .ghost { display: block; width: 52%; color: var(--paper); animation: ghost-flicker .8s ease-out; }
+.memory-card .ghost svg { display: block; width: 100%; height: auto; }
+.memory-name { font-size: .6875rem; line-height: 1.15; text-align: center; color: var(--ink); overflow-wrap: anywhere; }
+.memory-card.is-matched { border: 2px solid var(--accent); }
+.memory-card.is-matched .memory-name { color: var(--accent); font-weight: 600; }
+:root[data-gentle="1"] .memory-card .ghost,
+.game-layer[data-gentle="1"] .memory-card .ghost { animation: none; }
+@media (prefers-reduced-motion: reduce) { .memory-card .ghost { animation: none; } }

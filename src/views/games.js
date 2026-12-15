@@ -1,6 +1,7 @@
 // Mini_Game screens (Requirements 20, 21, 22). DOM only: spawn order, scoring, matching, the
 // deal and the win rules come from the pure modules in src/games/ (banish, typing, memory).
 
+import '../styles/games.css';
 import {
   GRID_CELLS, spawnSequence, banishScore, banishWin, banishKeyCell, banishHelpText,
 } from '../games/banish.js';

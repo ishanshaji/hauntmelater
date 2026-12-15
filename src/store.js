@@ -1,5 +1,4 @@
 // localStorage persistence. Every access is guarded: storage can throw or be empty.
-import { normalizeBestScores } from './arcade.js';
 
 const KEY = 'hml.reminders.v1';
 const PAGES = 'hml.pages.v1';
@@ -22,6 +21,12 @@ export const defaultSettings = {
 };
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const score = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+const turns = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+const normalizeBestScores = (raw) => {
+  const s = isObject(raw) ? raw : {};
+  return { ...s, banish: score(s.banish), typing: score(s.typing), memory: turns(s.memory) };
+};
 
 /**
  * Parse a raw localStorage value that should hold an array of objects.
