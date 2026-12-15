@@ -1,7 +1,7 @@
 // Calendar_View (Requirement 16). Returns an HTML string; main.js owns state and events.
 // Grid math and bucketing come from the pure module src/calendar.js.
 
-import { dayKey, monthGrid, bucketByDay, defaultActiveDay } from '../calendar.js';
+import { dayKey, monthGrid, bucketByDay } from '../calendar.js';
 import { hauntLevel, STAGE_NAMES } from '../logic.js';
 import { esc, srOnly } from './a11y.js';
 
@@ -36,22 +36,31 @@ function tombItem(r) {
  * @param {boolean} o.showBanished also show Tombstones on their completedAt date (16.6)
  * @param {string|null} o.expandedDay `YYYY-MM-DD` of the Day_Cell whose "+N more" list is open (16.3)
  * @param {string|null} [o.activeDay] `YYYY-MM-DD` of the active Day_Cell in the roving grid
+ * @param {Date[]} [o.grid] optional prebuilt month grid (defaults to monthGrid(year, month))
  */
-export function calendarView({ reminders, now, year, month, showBanished, expandedDay, activeDay = null }) {
-  const grid = monthGrid(year, month);
-  const activeBuckets = bucketByDay(reminders.filter((r) => r.status === 'active'), grid);
-  const tombBuckets = showBanished ? bucketByDay(reminders.filter((r) => r.status === 'done'), grid) : null;
+export function calendarView({ reminders, now, year, month, showBanished, expandedDay, activeDay = null, grid = monthGrid(year, month) }) {
+  const activeReminders = [];
+  const doneReminders = showBanished ? [] : null;
+  for (const r of reminders) {
+    if (r.status === 'active') activeReminders.push(r);
+    else if (doneReminders && r.status === 'done') doneReminders.push(r);
+  }
+  const activeBuckets = bucketByDay(activeReminders, grid);
+  const tombBuckets = doneReminders ? bucketByDay(doneReminders, grid) : null;
   const todayKey = dayKey(now);
-  const gridKeys = new Set(grid.map(dayKey));
-  const resolvedActiveDay = activeDay && gridKeys.has(activeDay)
+  const gridKeys = grid.map(dayKey);
+  const gridKeySet = new Set(gridKeys);
+  const resolvedActiveDay = activeDay && gridKeySet.has(activeDay)
     ? activeDay
-    : defaultActiveDay(grid, year, month, todayKey);
+    : gridKeySet.has(todayKey)
+      ? todayKey
+      : dayKey(new Date(year, month, 1));
 
   const head = grid.slice(0, 7).map((d) =>
     `<div class="cal-weekday" role="columnheader">${esc(weekdayShort.format(d))}</div>`).join('');
 
-  const cells = grid.map((d) => {
-    const key = dayKey(d);
+  const cells = grid.map((d, i) => {
+    const key = gridKeys[i];
     const items = activeBuckets[key];
     const tombs = tombBuckets?.[key] ?? [];
     const isToday = key === todayKey;

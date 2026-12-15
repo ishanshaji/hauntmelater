@@ -21,7 +21,7 @@ import {
 import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
 import { viewFromHash, hashFor, titleFor } from './router.js';
 import {
-  dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
+  dayKey, monthGrid, newReminderTimeFor, stepCalendarDay, rowBoundaryDay, shiftMonthDay,
 } from './calendar.js';
 
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
@@ -673,15 +673,20 @@ function graveyardView() {
 }
 
 function renderCalendar() {
-  const today = new Date(now());
+  const currentTime = now();
+  const today = new Date(currentTime);
   const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
   const grid = monthGrid(year, month);
-  const activeDay = calActiveDay && grid.some((d) => dayKey(d) === calActiveDay)
+  const gridKeys = new Set(grid.map(dayKey));
+  const todayKey = dayKey(today);
+  const activeDay = calActiveDay && gridKeys.has(calActiveDay)
     ? calActiveDay
-    : defaultActiveDay(grid, year, month, dayKey(today));
+    : gridKeys.has(todayKey)
+      ? todayKey
+      : dayKey(new Date(year, month, 1));
   calActiveDay = activeDay;
   return calendarView({
-    reminders, now: now(), year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded, activeDay,
+    reminders, now: currentTime, year, month, showBanished: !!settings.showBanished, expandedDay: calExpanded, activeDay, grid,
   });
 }
 
