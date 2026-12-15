@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { HOUR, MINUTE, timeStage, hauntLevel, formatCountdown } from '../src/logic.js';
-import { dueGroupOf } from '../src/due.js';
+import { dayBoundaries, dueGroupOf } from '../src/due.js';
 import { maxHauntLevel, pendingSoundStages } from '../src/sound.js';
 import { overlayTargets } from '../src/overlay.js';
 import {
@@ -12,6 +12,8 @@ import {
   computeSignature,
   updateCountdownNodes,
   nextStageBoundary,
+  nextCountdownBoundary,
+  nextForegroundBoundary,
   createTickScheduler,
 } from '../src/tick.js';
 
@@ -345,5 +347,350 @@ describe('hidden-tab visibility scheduler & stage boundaries', () => {
     scheduler.start();
     expect(delays[0]).toBe(MAX_TIMEOUT_MS);
     scheduler.stop();
+  });
+});
+
+describe('nextCountdownBoundary & nextForegroundBoundary', () => {
+  it('computes exact precision boundaries matching formatCountdown for future and overdue reminders', () => {
+    expect(nextCountdownBoundary([], NOW)).toBeNull();
+    expect(nextCountdownBoundary(null, NOW)).toBeNull();
+    expect(nextCountdownBoundary([{ dueMs: NaN }], NOW)).toBeNull();
+
+    const cases = [
+      // Future < 1h (1s precision)
+      NOW + 5 * MINUTE + 30_450,
+      NOW + 5 * MINUTE,
+      NOW + 500,
+      NOW,
+      // Future 1h..24h (1m precision)
+      NOW + 3 * HOUR + 15 * MINUTE + 30_000,
+      NOW + HOUR,
+      // Future >= 24h (1h precision)
+      NOW + 2 * 24 * HOUR + 45 * MINUTE,
+      NOW + 24 * HOUR,
+      // Overdue < 1h (1s precision)
+      NOW - 1,
+      NOW - 5 * MINUTE - 450,
+      NOW - (HOUR - 500),
+      // Overdue 1h..24h (1m precision)
+      NOW - HOUR,
+      NOW - 3 * HOUR - 15 * MINUTE - 30_000,
+      // Overdue >= 24h (1h precision)
+      NOW - 24 * HOUR,
+      NOW - 2 * 24 * HOUR - 45 * MINUTE,
+    ];
+
+    for (const dueMs of cases) {
+      const boundary = nextCountdownBoundary([{ dueMs }], NOW);
+      expect(boundary).toBeGreaterThan(NOW);
+      // One millisecond before the boundary, formatted countdown is still unchanged
+      expect(formatCountdown(dueMs, boundary - 1)).toBe(formatCountdown(dueMs, NOW));
+      // At the exact boundary, formatted countdown has changed
+      expect(formatCountdown(dueMs, boundary)).not.toBe(formatCountdown(dueMs, NOW));
+    }
+
+    // Multiple nodes: returns earliest boundary
+    const earliest = nextCountdownBoundary([
+      { dueMs: NOW + 48 * HOUR + 30 * MINUTE },
+      { dueMs: NOW + 2 * HOUR + 15_000 },
+      { dueMs: NOW + 5 * MINUTE + 250 },
+    ], NOW);
+    expect(earliest).toBe(NOW + 251);
+  });
+
+  it('returns null when not onboarded and picks the minimum across all foreground deadline sources', () => {
+    const reminders = [makeReminder('r1', 3 * HOUR, { notifiedStages: [1] })]; // stage 2 at NOW + 2h
+    const idx = buildActiveIndex(reminders);
+    const dueNodes = [{ dueMs: NOW + 3 * HOUR + 20_000 }]; // countdown boundary at NOW + 20,001
+    const dayEndMs = dayBoundaries(NOW).tomorrowStart;
+
+    expect(nextForegroundBoundary({
+      activeIndex: idx,
+      dueNodes,
+      hiddenUntil: { r1: NOW + 5000 },
+      now: NOW,
+      onboarded: false,
+      dayEndMs,
+      replayDueMs: NOW + 2000,
+    })).toBeNull();
+
+    // replayDueMs wins when earliest
+    expect(nextForegroundBoundary({
+      activeIndex: idx,
+      dueNodes,
+      hiddenUntil: { r1: NOW + 5000 },
+      now: NOW,
+      onboarded: true,
+      dayEndMs,
+      replayDueMs: NOW + 2000,
+    })).toBe(NOW + 2000);
+
+    // future hiddenUntil wins over countdown, while expired hiddenUntil (<= now) is ignored
+    expect(nextForegroundBoundary({
+      activeIndex: idx,
+      dueNodes,
+      hiddenUntil: { stale: NOW - 1000, exactNow: NOW, active: NOW + 5000 },
+      now: NOW,
+      onboarded: true,
+      dayEndMs,
+      replayDueMs: null,
+    })).toBe(NOW + 5000);
+
+    // countdown wins when hiddenUntil has only expired entries
+    expect(nextForegroundBoundary({
+      activeIndex: idx,
+      dueNodes,
+      hiddenUntil: { stale: NOW - 1000 },
+      now: NOW,
+      onboarded: true,
+      dayEndMs,
+      replayDueMs: null,
+    })).toBe(NOW + 20_001);
+
+    // stage boundary wins over dayEndMs when dueNodes is empty
+    expect(nextForegroundBoundary({
+      activeIndex: idx,
+      dueNodes: [],
+      hiddenUntil: {},
+      now: NOW,
+      onboarded: true,
+      dayEndMs,
+      replayDueMs: null,
+    })).toBe(NOW + 2 * HOUR);
+
+    // dayEndMs wins when no active reminders and no dueNodes
+    expect(nextForegroundBoundary({
+      activeIndex: buildActiveIndex([]),
+      dueNodes: [],
+      hiddenUntil: {},
+      now: NOW,
+      onboarded: true,
+      dayEndMs,
+      replayDueMs: null,
+    })).toBe(dayEndMs);
+  });
+});
+
+describe('adaptive foreground tick scheduling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('wakes at 1 Hz when a visible countdown is < 1h away and at most 1/min when all are 2h away', () => {
+    const getNow = () => Date.now();
+
+    // Case 1: reminder 2 hours away (stage 1 already notified)
+    const farReminders = [makeReminder('far', 2 * HOUR + 30_000, { notifiedStages: [1] })];
+    const farIdx = buildActiveIndex(farReminders);
+    const farNodes = [{ dueMs: NOW + 2 * HOUR + 30_000, el: { textContent: formatCountdown(NOW + 2 * HOUR + 30_000, NOW) } }];
+    let farTicks = 0;
+
+    const farScheduler = createTickScheduler({
+      isHidden: () => false,
+      getNow,
+      onTick: () => {
+        farTicks += 1;
+        updateCountdownNodes(farNodes, getNow());
+      },
+      onHiddenBoundary: () => {},
+      getNextBoundary: () => nextStageBoundary(farIdx, getNow()),
+      getNextForegroundBoundary: () => nextForegroundBoundary({
+        activeIndex: farIdx,
+        dueNodes: farNodes,
+        hiddenUntil: {},
+        now: getNow(),
+        onboarded: true,
+        dayEndMs: dayBoundaries(getNow()).tomorrowStart,
+        replayDueMs: null,
+      }),
+    });
+
+    farScheduler.start();
+    vi.advanceTimersByTime(60_000);
+    expect(farTicks).toBe(1);
+    expect(farNodes[0].el.textContent).toBe('1h 59m left');
+    farScheduler.stop();
+
+    // Case 2: reminder 10 minutes away (< 1h) wakes every second (1 Hz)
+    const nearNow = getNow();
+    const nearDue = nearNow + 10 * MINUTE;
+    const nearReminders = [makeReminder('near', 10 * MINUTE, { dueAt: new Date(nearDue).toISOString(), notifiedStages: [1, 2] })];
+    const nearIdx = buildActiveIndex(nearReminders);
+    const nearNodes = [{ dueMs: nearDue, el: { textContent: formatCountdown(nearDue, nearNow) } }];
+    let nearTicks = 0;
+
+    const nearScheduler = createTickScheduler({
+      isHidden: () => false,
+      getNow,
+      onTick: () => {
+        nearTicks += 1;
+        updateCountdownNodes(nearNodes, getNow());
+      },
+      onHiddenBoundary: () => {},
+      getNextBoundary: () => nextStageBoundary(nearIdx, getNow()),
+      getNextForegroundBoundary: () => nextForegroundBoundary({
+        activeIndex: nearIdx,
+        dueNodes: nearNodes,
+        hiddenUntil: {},
+        now: getNow(),
+        onboarded: true,
+        dayEndMs: dayBoundaries(getNow()).tomorrowStart,
+        replayDueMs: null,
+      }),
+    });
+
+    nearScheduler.start();
+    vi.advanceTimersByTime(5000);
+    expect(nearTicks).toBe(5);
+    expect(nearNodes[0].el.textContent).toBe('9m 55s left');
+    nearScheduler.stop();
+  });
+
+  it('sleeps on empty dueNodes views until hiddenUntil expiry or midnight rollover', () => {
+    const getNow = () => Date.now();
+    const emptyIdx = buildActiveIndex([]);
+    let hiddenUntil = { r1: NOW + 5 * MINUTE };
+    const tickTimes = [];
+
+    const scheduler = createTickScheduler({
+      isHidden: () => false,
+      getNow,
+      onTick: () => {
+        tickTimes.push(getNow());
+      },
+      onHiddenBoundary: () => {},
+      getNextBoundary: () => null,
+      getNextForegroundBoundary: () => nextForegroundBoundary({
+        activeIndex: emptyIdx,
+        dueNodes: [],
+        hiddenUntil,
+        now: getNow(),
+        onboarded: true,
+        dayEndMs: dayBoundaries(getNow()).tomorrowStart,
+        replayDueMs: null,
+      }),
+    });
+
+    scheduler.start();
+
+    // Advance 4m59.999s: zero wakeups
+    vi.advanceTimersByTime(5 * MINUTE - 1);
+    expect(tickTimes).toEqual([]);
+
+    // Advance 1ms: exact hiddenUntil expiry
+    vi.advanceTimersByTime(1);
+    expect(tickTimes).toEqual([NOW + 5 * MINUTE]);
+
+    // Now hiddenUntil is expired (<= now); next wakeup should be local midnight rollover
+    const tomorrowStart = dayBoundaries(getNow()).tomorrowStart;
+    const msToMidnight = tomorrowStart - getNow();
+    vi.advanceTimersByTime(msToMidnight - 1);
+    expect(tickTimes).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    expect(tickTimes).toEqual([NOW + 5 * MINUTE, tomorrowStart]);
+
+    scheduler.stop();
+  });
+
+  it('reschedules foreground timer immediately on Demo timeOffset jumps and resets', () => {
+    let timeOffset = 0;
+    const getNow = () => Date.now() + timeOffset;
+    let reminders = [makeReminder('r1', 2 * HOUR, { notifiedStages: [1] })]; // stage 2 at NOW + 1h
+    let idx = buildActiveIndex(reminders);
+    const stageHits = [];
+
+    const scheduler = createTickScheduler({
+      isHidden: () => false,
+      getNow,
+      onTick: () => {
+        const currentTime = getNow();
+        const pass = runTickPass({ activeIndex: idx, now: currentTime, checkStages: true, includeSignature: false });
+        if (pass.stageUpdates) {
+          stageHits.push(...pass.stageUpdates.map((u) => u.stage));
+          reminders = applyStageUpdates(reminders, idx, pass.stageUpdates);
+        }
+      },
+      onHiddenBoundary: () => {},
+      getNextBoundary: () => nextStageBoundary(idx, getNow()),
+      getNextForegroundBoundary: () => nextForegroundBoundary({
+        activeIndex: idx,
+        dueNodes: [],
+        hiddenUntil: {},
+        now: getNow(),
+        onboarded: true,
+        dayEndMs: dayBoundaries(getNow()).tomorrowStart,
+        replayDueMs: null,
+      }),
+    });
+
+    scheduler.start();
+
+    // Jump timeOffset forward 59 minutes -> stage 2 is now 1 minute away
+    timeOffset = 59 * MINUTE;
+    scheduler.reschedule();
+
+    vi.advanceTimersByTime(30_000);
+    expect(stageHits).toEqual([]);
+
+    // Reset timeOffset back to 0 -> stage 2 is back to ~59.5 minutes away
+    timeOffset = 0;
+    scheduler.reschedule();
+
+    vi.advanceTimersByTime(MINUTE);
+    expect(stageHits).toEqual([]);
+
+    // Advancing remaining 58.5 minutes fires stage 2 on time
+    vi.advanceTimersByTime(58 * MINUTE + 30_000);
+    expect(stageHits).toEqual([2]);
+
+    scheduler.stop();
+  });
+
+  it('clamps foreground delays exceeding MAX_TIMEOUT_MS', () => {
+    const delays = [];
+    const farBoundary = NOW + 40 * 24 * HOUR;
+    const scheduler = createTickScheduler({
+      isHidden: () => false,
+      getNow: () => Date.now(),
+      onTick: () => {},
+      onHiddenBoundary: () => {},
+      getNextBoundary: () => null,
+      getNextForegroundBoundary: () => farBoundary,
+      setTimeoutFn: (fn, delay) => {
+        delays.push(delay);
+        return setTimeout(fn, delay);
+      },
+    });
+
+    scheduler.start();
+    expect(delays[0]).toBe(MAX_TIMEOUT_MS);
+    scheduler.stop();
+  });
+});
+
+describe('dayBoundaries caching', () => {
+  it('reuses cached object within the same local day and invalidates on rollover or time jump', () => {
+    const morning = new Date(2026, 5, 3, 9, 0, 0).getTime();
+    const evening = new Date(2026, 5, 3, 23, 59, 59, 999).getTime();
+    const nextDay = new Date(2026, 5, 4, 0, 0, 0, 0).getTime();
+    const prevDay = new Date(2026, 5, 2, 18, 0, 0).getTime();
+
+    const b1 = dayBoundaries(morning);
+    const b2 = dayBoundaries(evening);
+    expect(b2).toBe(b1); // same cached object reference
+
+    const bNext = dayBoundaries(nextDay);
+    expect(bNext).not.toBe(b1);
+    expect(bNext.tomorrowStart).toBe(new Date(2026, 5, 5).getTime());
+
+    const bPrev = dayBoundaries(prevDay);
+    expect(bPrev).not.toBe(bNext);
+    expect(bPrev.tomorrowStart).toBe(new Date(2026, 5, 3).getTime());
   });
 });

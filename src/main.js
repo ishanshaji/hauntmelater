@@ -16,7 +16,7 @@ import { showReminderNotification, onNotificationOpen } from './notify.js';
 import { hideOverlay, overlayTargets } from './overlay.js';
 import {
   buildActiveIndex, runTickPass, applyStageUpdates, maxHauntLevelFromIndex,
-  computeSignature, updateCountdownNodes, nextStageBoundary, createTickScheduler,
+  computeSignature, updateCountdownNodes, nextStageBoundary, nextForegroundBoundary, createTickScheduler,
 } from './tick.js';
 import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
 import { viewFromHash, hashFor, titleFor } from './router.js';
@@ -37,7 +37,7 @@ import { pagesView, TITLE_MAX } from './views/pages.js';
 import { COLUMNS, columnOf, setProgress } from './board.js';
 import { boardView } from './views/board.js';
 import {
-  DUE_GROUPS, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
+  DUE_GROUPS, dayBoundaries, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
 
@@ -454,6 +454,8 @@ function undoLast() {
 let activeIndex = null;
 let dueNodes = [];
 let todayEl = null;
+let hasOverlay = false;
+let lastDateBounds = null;
 let tickScheduler = null;
 
 function getActiveIndex() {
@@ -463,7 +465,7 @@ function getActiveIndex() {
 
 function invalidateActiveIndex() {
   activeIndex = null;
-  tickScheduler?.rescheduleHidden();
+  tickScheduler?.reschedule();
 }
 
 function refreshDueNodes() {
@@ -472,6 +474,7 @@ function refreshDueNodes() {
     dueMs: new Date(el.dataset.due).getTime(),
   }));
   todayEl = app.querySelector('.today');
+  tickScheduler?.reschedule();
 }
 
 const active = () => getActiveIndex().list;
@@ -995,14 +998,19 @@ function render() {
     app.innerHTML = onboarding();
     dueNodes = [];
     todayEl = null;
+    hasOverlay = false;
+    lastDateBounds = null;
+    tickScheduler?.reschedule();
     return;
   }
+  const renderNow = now();
   const main = view === 'home' ? homeView()
     : view === 'calendar' ? renderCalendar()
-      : view === 'board' ? boardView({ reminders, now: now(), openMenu: boardMenuId })
-      : view === 'pages' ? pagesView({ pages, openPageId, expanded: pageTreeOpen, reminders, now: now() })
+      : view === 'board' ? boardView({ reminders, now: renderNow, openMenu: boardMenuId })
+      : view === 'pages' ? pagesView({ pages, openPageId, expanded: pageTreeOpen, reminders, now: renderNow })
         : view === 'graveyard' ? graveyardView() : settingsView();
   const haunting = overlay();
+  hasOverlay = Boolean(haunting);
   app.innerHTML = `
     <div class="app-frame" ${editingId || haunting || importChoice ? 'inert' : ''}>
       <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -1015,13 +1023,14 @@ function render() {
       </aside>
       <header class="topbar">
         <div class="mobile-brand">${brand()}</div>
-        <span class="today">${dateLabel.format(now())}</span>
+        <span class="today">${dateLabel.format(renderNow)}</span>
         <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
       </header>
       <main id="main-content" class="canvas" tabindex="-1" data-view="${view}">${main}</main>
     </div>
     <div id="sheet-root">${sheet()}${importDialog()}</div>
     <div id="overlay-root">${haunting}</div>`;
+  lastDateBounds = dayBoundaries(renderNow);
   refreshDueNodes();
   if (editingId) app.querySelector('#summon-form input[name=title]')?.focus();
   if (importChoice) app.querySelector('.import-dialog [data-mode="merge"]')?.focus();
@@ -1109,7 +1118,7 @@ function checkReplays() {
   const realNow = Date.now();
   const dt = Math.min(realNow - lastReplayCheck, 5000); // throttled or sleeping tabs don't jump ahead
   lastReplayCheck = realNow;
-  if (document.hidden || !settings.onboarded) return;
+  if (document.hidden || !settings.onboarded || !hasOverlay) return;
   const r = overlayReminder();
   if (!r || timeStage(r.dueAt, now()) !== 3) return;
   const key = `${r.id}:${r.dueAt}`;
@@ -1121,6 +1130,17 @@ function checkReplays() {
   entry.elapsed = 0;
   entry.count += 1;
   playStageCue(r, now());
+}
+
+function nextReplayBoundary(currentTime) {
+  if (!hasOverlay || !settings.onboarded) return null;
+  const r = overlayReminder();
+  if (!r || timeStage(r.dueAt, currentTime) !== 3) return null;
+  const key = `${r.id}:${r.dueAt}`;
+  const entry = replays.get(key);
+  if (entry && entry.count >= MAX_REPLAYS) return null;
+  const remaining = Math.max(1, REPLAY_EVERY - (entry?.elapsed ?? 0));
+  return currentTime + Math.min(remaining, 5000);
 }
 
 /** Settings "Test sound": the Time_Stage 3 cue at full haunt and the current Master_Volume (17.7). */
@@ -1167,8 +1187,12 @@ function tick() {
   checkReplays();
   updateAmbience(pass.maxLevel);
   updateCountdownNodes(dueNodes, currentTime);
-  const label = dateLabel.format(currentTime);
-  if (todayEl && todayEl.textContent !== label) todayEl.textContent = label;
+  const bounds = dayBoundaries(currentTime);
+  if (todayEl && bounds !== lastDateBounds) {
+    lastDateBounds = bounds;
+    const label = dateLabel.format(currentTime);
+    if (todayEl.textContent !== label) todayEl.textContent = label;
+  }
   if (settings.onboarded && !editingId && !importChoice && !exorcising && !gaming && !composing && !boardDragging
     && pass.signature !== lastSig) {
     // A haunt change must still reach the screen while a page is being edited, so keep the caret (13.8).
@@ -1504,6 +1528,7 @@ function doHideOverlay(id) {
   if (exorcising) return;
   if (!reminders.some((r) => r.id === id && r.status === 'active')) return;
   hiddenUntil = hideOverlay(hiddenUntil, id, now());
+  tickScheduler?.reschedule();
   if (openedId === id) openedId = null;
   render();
   if (!app.querySelector('.overlay')) {
@@ -2221,6 +2246,7 @@ app.addEventListener('click', (e) => {
       invalidateActiveIndex();
       render();
       tick();
+      tickScheduler?.reschedule();
       break;
     case 'clear':
       if (confirm('Clear all ghosts, tombstones and settings?')) {
@@ -2252,6 +2278,7 @@ app.addEventListener('click', (e) => {
       if (!gentleChoice.disabled) settings.gentleMode = gentleChoice.checked;
       settings.onboarded = true;
       persistSettings();
+      tickScheduler?.reschedule();
       const go = () => {
         render();
         window.scrollTo(0, 0);
@@ -2418,6 +2445,18 @@ tickScheduler = createTickScheduler({
   onTick: tick,
   onHiddenBoundary: runHiddenBoundary,
   getNextBoundary: () => (settings.onboarded ? nextStageBoundary(getActiveIndex(), now()) : null),
+  getNextForegroundBoundary: () => {
+    const currentTime = now();
+    return nextForegroundBoundary({
+      activeIndex: getActiveIndex(),
+      dueNodes,
+      hiddenUntil,
+      now: currentTime,
+      onboarded: settings.onboarded,
+      dayEndMs: dayBoundaries(currentTime).tomorrowStart,
+      replayDueMs: nextReplayBoundary(currentTime),
+    });
+  },
 });
 syncHash(true);
 render();
