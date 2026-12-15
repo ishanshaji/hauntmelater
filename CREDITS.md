@@ -69,4 +69,4 @@ Portray the Wandering Spirit: a mischievous floating sheet ghost with simple ova
 The exorcism chime is synthesized in the browser (WebAudio) and needs no asset.
 
 ## Fonts
-[Creepster](https://fonts.google.com/specimen/Creepster) and [Inter](https://fonts.google.com/specimen/Inter), both SIL Open Font License, loaded from Google Fonts.
+[Creepster](https://fonts.google.com/specimen/Creepster) and [Inter](https://fonts.google.com/specimen/Inter), both SIL Open Font License, self-hosted as Latin WOFF2 files in `src/fonts/`.

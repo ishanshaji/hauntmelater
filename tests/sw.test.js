@@ -16,6 +16,12 @@ const SAMPLE_INDEX_HTML = `<!doctype html>
 <body><div id="app"></div></body>
 </html>`;
 
+const SAMPLE_BUNDLE_CSS = `
+@font-face{font-family:'Creepster';src:url(/assets/creepster-latin-400-abc123.woff2) format('woff2');font-display:swap}
+@font-face{font-family:'Inter';font-weight:400;src:url("/assets/inter-latin-400-def456.woff2") format('woff2');font-display:swap}
+@font-face{font-family:'Inter';font-weight:600;src:url('/assets/inter-latin-600-ghi789.woff2') format('woff2');font-display:swap}
+`;
+
 function normalizeKey(req) {
   const raw = typeof req === 'string' ? req : req.url;
   const u = new URL(raw, ORIGIN);
@@ -92,6 +98,9 @@ function createSwEnv(fetchImpl) {
     const key = normalizeKey(req);
     if (key === '/index.html' || key === '/') {
       return createMockResponse(SAMPLE_INDEX_HTML, { status: 200 });
+    }
+    if (key === '/assets/index-B1ieyrPf.css') {
+      return createMockResponse(SAMPLE_BUNDLE_CSS, { status: 200 });
     }
     return createMockResponse(`body:${key}`, { status: 200 });
   }));
@@ -189,14 +198,14 @@ function createSwEnv(fetchImpl) {
 }
 
 describe('public/sw.js service worker', () => {
-  it('install caches only core shell and fingerprinted /assets/* bundles, not /art/* or /audio/*', async () => {
+  it('install caches core shell, fingerprinted /assets/* bundles, and bundled woff2 fonts, not /art/* or /audio/*', async () => {
     const env = createSwEnv();
     await env.dispatchExtendable('install');
 
     const cacheNames = await env.caches.keys();
-    expect(cacheNames).toEqual(['hml-v4']);
+    expect(cacheNames).toEqual(['hml-v5']);
 
-    const cachedKeys = [...env.stores.get('hml-v4').keys()];
+    const cachedKeys = [...env.stores.get('hml-v5').keys()];
     expect(cachedKeys).toEqual([
       '/',
       '/index.html',
@@ -207,6 +216,9 @@ describe('public/sw.js service worker', () => {
       '/icon-512.png',
       '/assets/index-BdLmxnhZ.js',
       '/assets/index-B1ieyrPf.css',
+      '/assets/creepster-latin-400-abc123.woff2',
+      '/assets/inter-latin-400-def456.woff2',
+      '/assets/inter-latin-600-ghi789.woff2',
     ]);
     expect(cachedKeys.some((k) => k.startsWith('/art/'))).toBe(false);
     expect(cachedKeys.some((k) => k.startsWith('/audio/'))).toBe(false);
@@ -218,13 +230,15 @@ describe('public/sw.js service worker', () => {
     env.stores.set('hml-v2', new Map());
     env.stores.set('hml-v3', new Map());
     env.stores.set('hml-runtime-v3', new Map());
-    env.stores.set('hml-v4', new Map([['/index.html', createMockResponse('ok')]]));
-    env.stores.set('hml-runtime-v4', new Map([['/art/manor.jpg', createMockResponse('img')]]));
+    env.stores.set('hml-v4', new Map());
+    env.stores.set('hml-runtime-v4', new Map());
+    env.stores.set('hml-v5', new Map([['/index.html', createMockResponse('ok')]]));
+    env.stores.set('hml-runtime-v5', new Map([['/art/manor.jpg', createMockResponse('img')]]));
     env.stores.set('other-app-v1', new Map());
 
     await env.dispatchExtendable('activate');
 
-    expect(await env.caches.keys()).toEqual(['hml-v4', 'hml-runtime-v4', 'other-app-v1']);
+    expect(await env.caches.keys()).toEqual(['hml-v5', 'hml-runtime-v5', 'other-app-v1']);
     expect(env.self.clients.claim).toHaveBeenCalledTimes(1);
   });
 
@@ -239,7 +253,7 @@ describe('public/sw.js service worker', () => {
     expect(await hit.response.text()).toBe('body:/assets/index-BdLmxnhZ.js');
     expect(env.fetchFn).not.toHaveBeenCalled();
     expect(env.matchCalls).toContainEqual({
-      cache: 'hml-v4',
+      cache: 'hml-v5',
       key: '/assets/index-BdLmxnhZ.js',
       opts: { ignoreVary: true },
     });
@@ -249,7 +263,7 @@ describe('public/sw.js service worker', () => {
     expect(miss.responded).toBe(true);
     expect(await miss.response.text()).toBe('body:/assets/chunk-ABC123.js');
     expect(env.fetchFn).toHaveBeenCalledTimes(1);
-    expect(env.stores.get('hml-v4').has('/assets/chunk-ABC123.js')).toBe(true);
+    expect(env.stores.get('hml-v5').has('/assets/chunk-ABC123.js')).toBe(true);
   });
 
   it('fetch serves cached /art/* and /audio/* immediately (SWR), revalidates in background, and ignores 206 responses', async () => {
@@ -270,12 +284,12 @@ describe('public/sw.js service worker', () => {
       return createMockResponse(`${key}:v${networkVersion}`, { status: 200 });
     });
 
-    // First visit to /art/manor.jpg (miss -> fetch and populate hml-runtime-v4)
+    // First visit to /art/manor.jpg (miss -> fetch and populate hml-runtime-v5)
     const first = await env.dispatchFetch('/art/manor.jpg');
     await first.waitAll();
     expect(first.responded).toBe(true);
     expect(await first.response.text()).toBe('/art/manor.jpg:v1');
-    expect(env.stores.get('hml-runtime-v4').has('/art/manor.jpg')).toBe(true);
+    expect(env.stores.get('hml-runtime-v5').has('/art/manor.jpg')).toBe(true);
 
     // Second visit to /art/manor.jpg (hit -> returns cached v1 immediately while v2 is still pending!)
     networkVersion = 2;
@@ -286,21 +300,21 @@ describe('public/sw.js service worker', () => {
     // Now finish background revalidation and verify runtime cache was updated to v2
     resolveBgFetch(createMockResponse('/art/manor.jpg:v2', { status: 200 }));
     await second.waitAll();
-    const updated = await (await env.caches.open('hml-runtime-v4')).match('/art/manor.jpg');
+    const updated = await (await env.caches.open('hml-runtime-v5')).match('/art/manor.jpg');
     expect(await updated.text()).toBe('/art/manor.jpg:v2');
 
     // Audio 200 response caches normally
     const audioFull = await env.dispatchFetch('/audio/ghost-moan.mp3');
     await audioFull.waitAll();
     expect(audioFull.response.status).toBe(200);
-    expect(env.stores.get('hml-runtime-v4').has('/audio/ghost-moan.mp3')).toBe(true);
+    expect(env.stores.get('hml-runtime-v5').has('/audio/ghost-moan.mp3')).toBe(true);
 
     // Audio 206 Partial Content response plays normally and is NOT written to Cache Storage
     const audioRange = await env.dispatchFetch('/audio/range.mp3');
     await audioRange.waitAll();
     expect(audioRange.response.status).toBe(206);
     expect(await audioRange.response.text()).toBe('partial-bytes');
-    expect(env.stores.get('hml-runtime-v4').has('/audio/range.mp3')).toBe(false);
+    expect(env.stores.get('hml-runtime-v5').has('/audio/range.mp3')).toBe(false);
   });
 
   it('fetch runs network-first for navigate requests, updates cached /index.html on 200, and falls back offline', async () => {
@@ -321,7 +335,7 @@ describe('public/sw.js service worker', () => {
     await navOnline.waitAll();
     expect(navOnline.responded).toBe(true);
     expect(await navOnline.response.text()).toBe('v2-fresh-html');
-    const cachedIndex = await (await env.caches.open('hml-v4')).match('/index.html');
+    const cachedIndex = await (await env.caches.open('hml-v5')).match('/index.html');
     expect(await cachedIndex.text()).toBe('v2-fresh-html');
 
     // Offline navigation falls back to cached /index.html
@@ -370,5 +384,11 @@ describe('public/sw.js service worker', () => {
     const netlify = readFileSync(resolve(ROOT, 'netlify.toml'), 'utf8');
     expect(netlify).toMatch(/for = "\/assets\/\*[\s\S]*?Cache-Control = "public, max-age=31536000, immutable"/);
     expect(netlify).toMatch(/for = "\/sw\.js"[\s\S]*?Cache-Control = "no-cache"/);
+  });
+
+  it('index.html does not load fonts from Google Fonts', () => {
+    const html = readFileSync(resolve(ROOT, 'index.html'), 'utf8');
+    expect(html).not.toContain('fonts.googleapis.com');
+    expect(html).not.toContain('fonts.gstatic.com');
   });
 });
