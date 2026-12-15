@@ -15,6 +15,7 @@ import {
   nextCountdownBoundary,
   nextForegroundBoundary,
   createTickScheduler,
+  viewNeedsReminderTick,
 } from '../src/tick.js';
 
 const NOW = new Date('2026-06-03T10:00:00').getTime();
@@ -83,6 +84,9 @@ describe('buildActiveIndex & runTickPass parity', () => {
     });
 
     expect(pass.signature).toBe(baselineSignature(reminders, NOW, hiddenUntil, openedId));
+    expect(pass.signature).toBe(`${pass.stateSignature}|${pass.overlaySignature}`);
+    expect(pass.overlaySignature).toBe('overdue-2,overdue-1');
+    expect(pass.overlayReminders.map((r) => r.id)).toEqual(['overdue-2', 'overdue-1']);
     expect(computeSignature(idx, NOW, hiddenUntil, openedId)).toBe(pass.signature);
     expect(pass.maxLevel).toBe(maxHauntLevel(reminders, NOW));
     expect(maxHauntLevelFromIndex(idx, NOW)).toBe(maxHauntLevel(reminders, NOW));
@@ -347,6 +351,48 @@ describe('hidden-tab visibility scheduler & stage boundaries', () => {
     scheduler.start();
     expect(delays[0]).toBe(MAX_TIMEOUT_MS);
     scheduler.stop();
+  });
+});
+
+describe('viewNeedsReminderTick (view-aware tick gating)', () => {
+  const reminders = [
+    makeReminder('active-1', 2 * HOUR),
+    makeReminder('done-1', -HOUR, { status: 'done' }),
+  ];
+  const activeIndex = buildActiveIndex(reminders);
+
+  it('returns true for views that display active reminder state (home, calendar, board)', () => {
+    expect(viewNeedsReminderTick({ view: 'home', openPage: null, activeIndex })).toBe(true);
+    expect(viewNeedsReminderTick({ view: 'calendar', openPage: null, activeIndex })).toBe(true);
+    expect(viewNeedsReminderTick({ view: 'board', openPage: null, activeIndex })).toBe(true);
+  });
+
+  it('returns false for settings and graveyard views', () => {
+    expect(viewNeedsReminderTick({ view: 'settings', openPage: null, activeIndex })).toBe(false);
+    expect(viewNeedsReminderTick({ view: 'graveyard', openPage: null, activeIndex })).toBe(false);
+  });
+
+  it('returns false for Grimoire page tree and open pages without active Ghost_Block links', () => {
+    expect(viewNeedsReminderTick({ view: 'pages', openPage: null, activeIndex })).toBe(false);
+    expect(viewNeedsReminderTick({
+      view: 'pages',
+      openPage: { id: 'p1', blocks: [{ id: 'b1', kind: 'text', text: 'Notes' }, { id: 'b2', kind: 'todo', text: 'Check' }] },
+      activeIndex,
+    })).toBe(false);
+    // Ghost_Block linked to a banished or deleted reminder does not change on ticks
+    expect(viewNeedsReminderTick({
+      view: 'pages',
+      openPage: { id: 'p2', blocks: [{ id: 'b3', kind: 'ghost', reminderId: 'done-1' }, { id: 'b4', kind: 'ghost', reminderId: 'missing' }] },
+      activeIndex,
+    })).toBe(false);
+  });
+
+  it('returns true for an open Grimoire page containing an active Ghost_Block link', () => {
+    expect(viewNeedsReminderTick({
+      view: 'pages',
+      openPage: { id: 'p3', blocks: [{ id: 'b1', kind: 'text', text: 'Hi' }, { id: 'b2', kind: 'ghost', reminderId: 'active-1' }] },
+      activeIndex,
+    })).toBe(true);
   });
 });
 

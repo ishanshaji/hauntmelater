@@ -13,10 +13,10 @@ import { ghostPortrait, tombstoneSvg } from './ghosts.js';
 import { sounds } from './audio.js';
 import { planCue, cueVolume, STAGE_CLIPS, ambienceVolumeForLevel } from './sound.js';
 import { showReminderNotification, onNotificationOpen } from './notify.js';
-import { hideOverlay, overlayTargets } from './overlay.js';
+import { hideOverlay } from './overlay.js';
 import {
   buildActiveIndex, runTickPass, applyStageUpdates, maxHauntLevelFromIndex,
-  computeSignature, updateCountdownNodes, nextStageBoundary, nextForegroundBoundary, createTickScheduler,
+  updateCountdownNodes, nextStageBoundary, nextForegroundBoundary, createTickScheduler, viewNeedsReminderTick,
 } from './tick.js';
 import { snapshot, restore, resurrectDraft, undoTimeoutMs } from './undo.js';
 import { viewFromHash, hashFor, titleFor } from './router.js';
@@ -25,7 +25,7 @@ import {
 } from './calendar.js';
 
 import { RECURRENCE, RECURRENCE_LABELS, isRecurring, spawnNext } from './recurrence.js';
-import { calendarView } from './views/calendar.js';
+import { calendarView, calendarDayCell } from './views/calendar.js';
 import { ghostGallery } from './views/home.js';
 import { playBanish, playTyping, playMemory } from './views/games.js';
 import { ARCADE_GAMES, normalizeBestScores, recordBest, bestLabel } from './arcade.js';
@@ -33,11 +33,11 @@ import {
   newPage, insertBlockAfter, deleteBlock, moveBlock, convertPrefix, descendants, DEFAULT_PAGE_TITLE, PAGE_ICONS,
   breadcrumb, canMovePage, movePage, toGhostBlock,
 } from './pages.js';
-import { pagesView, TITLE_MAX } from './views/pages.js';
+import { pagesView, pageTreeSublist, TITLE_MAX } from './views/pages.js';
 import { COLUMNS, columnOf, setProgress } from './board.js';
 import { boardView } from './views/board.js';
 import {
-  DUE_GROUPS, dayBoundaries, groupByDue, filterReminders, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
+  DUE_GROUPS, dayBoundaries, groupByDueEntries, filterActiveEntries, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
 
@@ -83,6 +83,8 @@ let calExpanded = null; // YYYY-MM-DD of the Day_Cell whose "+N more" list is op
 let calActiveDay = null; // YYYY-MM-DD of the active Day_Cell for roving tabindex
 let timeOffset = 0; // demo time travel (ms), in memory only
 let lastSig = '';
+let lastStateSig = '';
+let lastOverlaySig = '';
 let formErrors = {};
 let exorcising = null; // id currently playing the banish animation
 let openedId = null; // reminder opened from a notification; shown first in the overlay
@@ -219,7 +221,7 @@ function readBackupFile(input) {
     }
     backupStatus = { text: '', error: false };
     importChoice = { value: result.value, fileName: file.name };
-    render();
+    renderSheet();
   };
   reader.readAsText(file);
 }
@@ -244,7 +246,7 @@ function focusImport() {
 
 function cancelImport() {
   importChoice = null;
-  render();
+  renderSheet();
   focusImport();
   setBackupStatus('Import cancelled. Nothing changed.');
 }
@@ -454,6 +456,10 @@ function undoLast() {
 let activeIndex = null;
 let dueNodes = [];
 let todayEl = null;
+let appFrameEl = null;
+let mainContentEl = null;
+let sheetRootEl = null;
+let overlayRootEl = null;
 let hasOverlay = false;
 let lastDateBounds = null;
 let tickScheduler = null;
@@ -508,14 +514,13 @@ function snoozeMenu(id, menuId) {
   </div>`;
 }
 
-function snoozeButton(menuId) {
-  return `<button class="btn" data-action="snooze-menu" aria-controls="${menuId}"
+function snoozeButton(menuId, id) {
+  return `<button class="btn" data-action="snooze-menu" data-id="${id}" aria-controls="${menuId}"
     aria-expanded="false">Haunt me later</button>`;
 }
 
-function card(r) {
+function card(r, currentTime = now()) {
   const t = TYPES[r.type];
-  const currentTime = now();
   const level = hauntLevel(r, currentTime);
   const stageLabel = level === 3 && timeStage(r.dueAt, currentTime) < 3 ? 'Max haunt' : STAGE_NAMES[level];
   const id = esc(r.id);
@@ -533,28 +538,32 @@ function card(r) {
     </div>
     <div class="actions">
       <button class="btn complete" data-action="exorcise" data-id="${id}">Exorcise</button>
-      ${snoozeButton(menuId)}
+      ${snoozeButton(menuId, id)}
       <button class="btn ghosty" data-action="edit" data-id="${id}" aria-label="Edit ${esc(r.title)}">Edit</button>
       <button class="btn ghosty" data-action="add-calendar" data-id="${id}">Add to calendar<span class="sr-only">: ${esc(r.title)}</span></button>
     </div>
-    ${snoozeMenu(id, menuId)}
   </article>`;
 }
 
 /**
  * Active ghosts after the search text and type chip, bucketed into Due_Groups. Empty groups get no
  * heading (5.1, 5.2); zero matches shows "No ghosts match." with Clear filters (5.5).
+ * Returns both the rendered HTML and the filtered match count so callers avoid duplicate filtering.
  */
-function homeResults() {
-  const list = active();
-  if (!list.length) return `<p class="empty">The house is quiet… too quiet.</p>`;
-  const shown = filterReminders(list, homeFilter);
-  if (!shown.length) {
-    return `<div class="empty no-match"><p>No ghosts match.</p>
-      <button class="btn small" data-action="clear-filters">Clear filters</button></div>`;
+function renderHomeResults() {
+  const idx = getActiveIndex();
+  if (!idx.entries.length) return { html: `<p class="empty">The house is quiet… too quiet.</p>`, count: 0 };
+  const shownEntries = filterActiveEntries(idx.entries, homeFilter);
+  if (!shownEntries.length) {
+    return {
+      html: `<div class="empty no-match"><p>No ghosts match.</p>
+        <button class="btn small" data-action="clear-filters">Clear filters</button></div>`,
+      count: 0,
+    };
   }
-  const groups = groupByDue(shown, now());
-  return DUE_GROUPS.filter((name) => groups[name].length).map((name) => {
+  const currentTime = now();
+  const groups = groupByDueEntries(shownEntries, currentTime);
+  const html = DUE_GROUPS.filter((name) => groups[name].length).map((name) => {
     const slug = `due-${name.toLowerCase().replace(/\s+/g, '-')}`;
     const n = groups[name].length;
     return `<section class="due-group" aria-labelledby="${slug}">
@@ -562,10 +571,13 @@ function homeResults() {
         <h2 id="${slug}">${name}</h2>
         <span class="section-detail">${n} ${n === 1 ? 'ghost' : 'ghosts'}</span>
       </div>
-      <div class="cards">${groups[name].map(card).join('')}</div>
+      <div class="cards">${groups[name].map((r) => card(r, currentTime)).join('')}</div>
     </section>`;
   }).join('');
+  return { html, count: shownEntries.length };
 }
+
+const homeResults = () => renderHomeResults().html;
 
 /** Search field and type chips; hidden while there are no Active_Reminders at all. */
 function homeFilters() {
@@ -581,20 +593,28 @@ function homeFilters() {
   </div>`;
 }
 
+const SEARCH_DEBOUNCE_MS = 150;
+let searchDebounceTimer = 0;
 let filterAnnounceTimer = 0;
+
+function cancelSearchDebounce() {
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = 0;
+}
+
 /** Re-draw only the results so the search field keeps focus and caret while typing. */
 function updateHomeResults() {
   const region = app.querySelector('#home-results');
   if (!region) return;
-  region.innerHTML = homeResults();
+  const { html, count } = renderHomeResults();
+  region.innerHTML = html;
   refreshDueNodes();
   app.querySelectorAll('[data-action=filter-type]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.type === homeFilter.type));
   });
   clearTimeout(filterAnnounceTimer);
   filterAnnounceTimer = setTimeout(() => {
-    const n = filterReminders(active(), homeFilter).length;
-    announce(n ? `${n} ${n === 1 ? 'ghost' : 'ghosts'} shown.` : 'No ghosts match.');
+    announce(count ? `${count} ${count === 1 ? 'ghost' : 'ghosts'} shown.` : 'No ghosts match.');
   }, 500);
 }
 
@@ -693,6 +713,56 @@ function renderCalendar() {
   });
 }
 
+function setCalendarCellActive(cell, isActive) {
+  if (!cell) return;
+  const tab = isActive ? '0' : '-1';
+  cell.querySelectorAll('button.cal-date, button.cal-item, button.cal-more').forEach((btn) => {
+    btn.setAttribute('tabindex', tab);
+  });
+  const spanDate = cell.querySelector('span.cal-date');
+  if (spanDate) {
+    const hasItems = cell.querySelector('button.cal-item') !== null;
+    if (!hasItems && isActive) spanDate.setAttribute('tabindex', '0');
+    else spanDate.removeAttribute('tabindex');
+  }
+}
+
+function updateCalendarActiveDayInPlace(nextKey) {
+  const nextCell = app.querySelector(`.cal-day[data-day="${CSS.escape(nextKey)}"]`);
+  if (!nextCell) return false;
+  if (calActiveDay && calActiveDay !== nextKey) {
+    setCalendarCellActive(app.querySelector(`.cal-day[data-day="${CSS.escape(calActiveDay)}"]`), false);
+  }
+  setCalendarCellActive(nextCell, true);
+  calActiveDay = nextKey;
+  return true;
+}
+
+function patchCalendarDayCell(day) {
+  const existing = app.querySelector(`.cal-day[data-day="${CSS.escape(day)}"]`);
+  if (!existing) return false;
+  const currentTime = now();
+  const today = new Date(currentTime);
+  const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+  const html = calendarDayCell({
+    reminders,
+    now: currentTime,
+    year,
+    month,
+    showBanished: !!settings.showBanished,
+    expandedDay: calExpanded,
+    activeDay: calActiveDay,
+    day,
+  });
+  if (!html) return false;
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html.trim();
+  const nextEl = tpl.content.firstElementChild;
+  if (!nextEl) return false;
+  existing.replaceWith(nextEl);
+  return true;
+}
+
 function focusCalendarDay(key) {
   const cell = app.querySelector(`.cal-day[data-day="${CSS.escape(key)}"]`);
   if (!cell) return;
@@ -704,6 +774,10 @@ function moveCalendarActiveDay(nextKey) {
   const [y, m] = nextKey.split('-').map(Number);
   const today = new Date(now());
   const cur = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+  if (y === cur.year && (m - 1) === cur.month && updateCalendarActiveDayInPlace(nextKey)) {
+    focusCalendarDay(nextKey);
+    return;
+  }
   if (y !== cur.year || (m - 1) !== cur.month) {
     calMonth = { year: y, month: m - 1 };
     calExpanded = null;
@@ -730,6 +804,7 @@ function summonOnDay(key) {
   const [y, m, d] = key.split('-').map(Number);
   const day = new Date(y, m - 1, d);
   if (!Number.isFinite(day.getTime()) || key < localDateStamp(now())) return;
+  updateCalendarActiveDayInPlace(key);
   calActiveDay = key;
   editingId = 'new';
   summonType = null;
@@ -737,7 +812,7 @@ function summonOnDay(key) {
   summonAt = { day: key, dueAt: newReminderTimeFor(day, now()) };
   summonBlock = null;
   formErrors = {};
-  render();
+  renderSheet();
 }
 
 function settingSwitch(key) {
@@ -881,14 +956,6 @@ function importDialog() {
   </div>`;
 }
 
-/** Overdue active reminders that may show the overlay, minus ones hidden for 5 minutes (19.2, 19.4). */
-function overlayCandidates() {
-  const overdue = overlayTargets(active(), hiddenUntil, now());
-  const opened = overdue.findIndex((r) => r.id === openedId);
-  if (opened > 0) overdue.unshift(...overdue.splice(opened, 1));
-  return overdue;
-}
-
 /** The reminder the overlay is showing right now, or null (used for the 17.12 replays). */
 function overlayReminder() {
   if (!app.querySelector('.overlay')) return null;
@@ -896,28 +963,27 @@ function overlayReminder() {
   return reminders.find((r) => r.id === id && r.status === 'active') ?? null;
 }
 
-function overlay() {
-  const overdue = overlayCandidates();
-  if (!overdue.length || editingId || importChoice) return '';
+function overlay(overdue, currentTime = now()) {
+  if (!overdue?.length || editingId || importChoice) return '';
   const r = overdue[0];
   const t = TYPES[r.type];
+  const id = esc(r.id);
   return `<div class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="ov-title" aria-describedby="ov-quote">
     <div class="haunting level-3">
       <div class="portrait-frame">${ghostPortrait(r.type)}</div>
       <div class="haunting-copy">
         <p class="stage stage-3">Overdue · ${t.ghost}</p>
         <h2 id="ov-title">${esc(r.title)}</h2>
-        <p class="countdown" data-due="${esc(r.dueAt)}">${formatCountdown(r.dueAt, now())}</p>
+        <p class="countdown" data-due="${esc(r.dueAt)}">${formatCountdown(r.dueAt, currentTime)}</p>
         <p class="whisper" id="ov-quote">${esc(SPOOKY_LINES[r.type][3])}</p>
         ${overdue.length > 1 ? `<p class="dim">${overdue.length - 1} more ${overdue.length === 2 ? 'ghost is' : 'ghosts are'} waiting…</p>` : ''}
         <div class="overlay-actions">
-          <button class="btn primary" data-action="exorcise" data-id="${esc(r.id)}">Exorcise</button>
-          ${snoozeButton('sm-ov')}
-          ${r.bargained ? '' : `<button class="btn" data-action="bargain" data-id="${esc(r.id)}">Bargain</button>`}
-          <button class="btn ghosty" data-action="hide-overlay" data-id="${esc(r.id)}">Hide for 5 minutes</button>
+          <button class="btn primary" data-action="exorcise" data-id="${id}">Exorcise</button>
+          ${snoozeButton('sm-ov', id)}
+          ${r.bargained ? '' : `<button class="btn" data-action="bargain" data-id="${id}">Bargain</button>`}
+          <button class="btn ghosty" data-action="hide-overlay" data-id="${id}">Hide for 5 minutes</button>
         </div>
         ${r.bargained && r.id === refusedId ? '<p class="whisper">The ghost refuses your bargain.</p>' : ''}
-        ${snoozeMenu(esc(r.id), 'sm-ov')}
       </div>
     </div>
   </div>`;
@@ -975,10 +1041,10 @@ function updateAmbience(level = null) {
   });
 }
 
-function applyPreferences() {
+function applyPreferences(maxLevel = null) {
   document.documentElement.dataset.gentle = gentle() ? '1' : '0';
   configureSound();
-  updateAmbience();
+  updateAmbience(maxLevel);
   sounds.music(wantMusic());
 }
 
@@ -991,28 +1057,32 @@ function syncTitle() {
   });
 }
 
-function render() {
-  applyPreferences();
-  syncTitle();
-  if (!settings.onboarded) {
-    app.innerHTML = onboarding();
-    dueNodes = [];
-    todayEl = null;
-    hasOverlay = false;
-    lastDateBounds = null;
-    tickScheduler?.reschedule();
-    return;
-  }
-  const renderNow = now();
-  const main = view === 'home' ? homeView()
-    : view === 'calendar' ? renderCalendar()
-      : view === 'board' ? boardView({ reminders, now: renderNow, openMenu: boardMenuId })
-      : view === 'pages' ? pagesView({ pages, openPageId, expanded: pageTreeOpen, reminders, now: renderNow })
-        : view === 'graveyard' ? graveyardView() : settingsView();
-  const haunting = overlay();
-  hasOverlay = Boolean(haunting);
+function computeRenderPass(currentTime) {
+  return runTickPass({
+    activeIndex: getActiveIndex(),
+    now: currentTime,
+    hiddenUntil,
+    openedId,
+    checkStages: false,
+    includeSignature: true,
+  });
+}
+
+function recordPassSignatures(pass) {
+  lastSig = pass.signature;
+  lastStateSig = pass.stateSignature;
+  lastOverlaySig = pass.overlaySignature;
+}
+
+function syncAppFrameInert() {
+  if (!appFrameEl) return;
+  appFrameEl.inert = Boolean(editingId || importChoice || overlayRootEl?.firstElementChild);
+}
+
+function ensureShell(currentTime) {
+  if (appFrameEl && app.contains(appFrameEl)) return;
   app.innerHTML = `
-    <div class="app-frame" ${editingId || haunting || importChoice ? 'inert' : ''}>
+    <div class="app-frame">
       <a class="skip-link" href="#main-content">Skip to main content</a>
       <aside class="sidebar">
         <div class="sidebar-brand">${brand()}</div>
@@ -1023,24 +1093,121 @@ function render() {
       </aside>
       <header class="topbar">
         <div class="mobile-brand">${brand()}</div>
-        <span class="today">${dateLabel.format(renderNow)}</span>
+        <span class="today">${dateLabel.format(currentTime)}</span>
         <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
       </header>
-      <main id="main-content" class="canvas" tabindex="-1" data-view="${view}">${main}</main>
+      <main id="main-content" class="canvas" tabindex="-1" data-view="${view}"></main>
     </div>
-    <div id="sheet-root">${sheet()}${importDialog()}</div>
-    <div id="overlay-root">${haunting}</div>`;
-  lastDateBounds = dayBoundaries(renderNow);
-  refreshDueNodes();
-  if (editingId) app.querySelector('#summon-form input[name=title]')?.focus();
-  if (importChoice) app.querySelector('.import-dialog [data-mode="merge"]')?.focus();
-  if (haunting) app.querySelector('.overlay [data-action=exorcise]')?.focus();
-  lastSig = signature();
+    <div id="sheet-root"></div>
+    <div id="overlay-root"></div>`;
+  appFrameEl = app.querySelector('.app-frame');
+  mainContentEl = app.querySelector('#main-content');
+  sheetRootEl = app.querySelector('#sheet-root');
+  overlayRootEl = app.querySelector('#overlay-root');
+  todayEl = app.querySelector('.today');
 }
 
-// Includes the overlay targets so an expired hide re-shows the overlay on the next tick (19.4).
-// The Due_Group is included so the home list regroups when a day boundary passes (5.1).
-const signature = () => computeSignature(getActiveIndex(), now(), hiddenUntil, openedId);
+function syncShellChrome(currentTime) {
+  if (!appFrameEl) return;
+  appFrameEl.querySelectorAll('.sidebar [data-action="nav"]').forEach((btn) => {
+    if (btn.dataset.view === view) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  const label = dateLabel.format(currentTime);
+  if (todayEl && todayEl.textContent !== label) todayEl.textContent = label;
+  const quickGentle = appFrameEl.querySelector('.quick-gentle [data-setting="gentleMode"]');
+  if (quickGentle) {
+    quickGentle.checked = gentle();
+    quickGentle.disabled = Boolean(reduceMotionMQ?.matches);
+  }
+}
+
+/** Update only `#sheet-root` (and `#overlay-root` when sheets open/close) + `.app-frame[inert]`. */
+function renderSheet() {
+  if (!settings.onboarded || !sheetRootEl || !app.contains(sheetRootEl)) {
+    render();
+    return;
+  }
+  sheetRootEl.innerHTML = `${sheet()}${importDialog()}`;
+  if (editingId || importChoice) {
+    if (overlayRootEl && overlayRootEl.innerHTML !== '') {
+      overlayRootEl.innerHTML = '';
+      refreshDueNodes();
+    }
+    hasOverlay = false;
+  } else {
+    const currentTime = now();
+    const pass = computeRenderPass(currentTime);
+    const haunting = overlay(pass.overlayReminders, currentTime);
+    if (overlayRootEl && overlayRootEl.innerHTML !== haunting) {
+      overlayRootEl.innerHTML = haunting;
+      refreshDueNodes();
+    }
+    hasOverlay = Boolean(haunting);
+    recordPassSignatures(pass);
+  }
+  syncAppFrameInert();
+  if (editingId) sheetRootEl.querySelector('#summon-form input[name=title]')?.focus();
+  else if (importChoice) sheetRootEl.querySelector('.import-dialog [data-mode="merge"]')?.focus();
+  else if (overlayRootEl?.firstElementChild) overlayRootEl.querySelector('.overlay [data-action=exorcise]')?.focus();
+}
+
+/** Update only `#overlay-root` and `.app-frame[inert]` without rebuilding `#main-content` or `.sidebar`. */
+function renderOverlay(tickPass = null) {
+  if (!settings.onboarded || !overlayRootEl || !app.contains(overlayRootEl)) {
+    render(tickPass);
+    return;
+  }
+  const currentTime = now();
+  const pass = tickPass ?? computeRenderPass(currentTime);
+  const haunting = overlay(pass.overlayReminders, currentTime);
+  overlayRootEl.innerHTML = haunting;
+  hasOverlay = Boolean(haunting);
+  syncAppFrameInert();
+  refreshDueNodes();
+  recordPassSignatures(pass);
+  if (haunting) overlayRootEl.querySelector('.overlay [data-action=exorcise]')?.focus();
+}
+
+function render(tickPass = null) {
+  const currentTime = now();
+  const pass = tickPass ?? computeRenderPass(currentTime);
+  applyPreferences(pass.maxLevel);
+  syncTitle();
+  if (!settings.onboarded) {
+    app.innerHTML = onboarding();
+    appFrameEl = null;
+    mainContentEl = null;
+    sheetRootEl = null;
+    overlayRootEl = null;
+    dueNodes = [];
+    todayEl = null;
+    hasOverlay = false;
+    lastDateBounds = null;
+    tickScheduler?.reschedule();
+    return;
+  }
+  ensureShell(currentTime);
+  syncShellChrome(currentTime);
+  const main = view === 'home' ? homeView()
+    : view === 'calendar' ? renderCalendar()
+      : view === 'board' ? boardView({ reminders, now: currentTime, openMenu: boardMenuId })
+      : view === 'pages' ? pagesView({ pages, openPageId, expanded: pageTreeOpen, reminders, now: currentTime })
+        : view === 'graveyard' ? graveyardView() : settingsView();
+  const haunting = overlay(pass.overlayReminders, currentTime);
+  hasOverlay = Boolean(haunting);
+  lastDateBounds = dayBoundaries(currentTime);
+  mainContentEl.dataset.view = view;
+  mainContentEl.innerHTML = main;
+  sheetRootEl.innerHTML = `${sheet()}${importDialog()}`;
+  overlayRootEl.innerHTML = haunting;
+  syncAppFrameInert();
+  refreshDueNodes();
+  if (editingId) sheetRootEl.querySelector('#summon-form input[name=title]')?.focus();
+  if (importChoice) sheetRootEl.querySelector('.import-dialog [data-mode="merge"]')?.focus();
+  if (haunting) overlayRootEl.querySelector('.overlay [data-action=exorcise]')?.focus();
+  recordPassSignatures(pass);
+}
 
 /* ------------------------------ routing ------------------------------ */
 
@@ -1055,6 +1222,7 @@ function syncHash(replace = false) {
 // Switches view, renders once and moves focus to the new view's heading.
 function showView(next) {
   flushPageSave();
+  cancelSearchDebounce();
   view = next;
   openPageId = null; // the Pages tab always opens on the page list
   boardMenuId = null;
@@ -1163,6 +1331,7 @@ function openReminder(id) {
   summonBlock = null;
   formErrors = {};
   homeFilter = { text: '', type: 'all' }; // filters must not hide the opened reminder
+  cancelSearchDebounce();
   view = 'home';
   syncHash();
   render();
@@ -1187,6 +1356,8 @@ function tick() {
   checkReplays();
   updateAmbience(pass.maxLevel);
   updateCountdownNodes(dueNodes, currentTime);
+  const stateChanged = pass.stateSignature !== lastStateSig;
+  const overlayChanged = pass.overlaySignature !== lastOverlaySig;
   const bounds = dayBoundaries(currentTime);
   if (todayEl && bounds !== lastDateBounds) {
     lastDateBounds = bounds;
@@ -1194,16 +1365,27 @@ function tick() {
     if (todayEl.textContent !== label) todayEl.textContent = label;
   }
   if (settings.onboarded && !editingId && !importChoice && !exorcising && !gaming && !composing && !boardDragging
-    && pass.signature !== lastSig) {
-    // A haunt change must still reach the screen while a page is being edited, so keep the caret (13.8).
-    const focus = editorFocus();
-    const onBoard = boardFocus();
-    const onHome = homeFocus();
-    render();
-    if (!app.querySelector('.overlay')) {
-      if (focus) restoreEditorFocus(focus);
-      else if (onBoard) restoreBoardFocus(onBoard);
-      else if (onHome) restoreHomeFocus(onHome);
+    && (stateChanged || overlayChanged)) {
+    const needsMain = stateChanged && viewNeedsReminderTick({
+      view,
+      openPage: view === 'pages' ? openPage() : null,
+      activeIndex: idx,
+    });
+    if (needsMain) {
+      // A haunt change must still reach the screen while a page is being edited, so keep the caret (13.8).
+      const focus = editorFocus();
+      const onBoard = boardFocus();
+      const onHome = homeFocus();
+      render(pass);
+      if (!app.querySelector('.overlay')) {
+        if (focus) restoreEditorFocus(focus);
+        else if (onBoard) restoreBoardFocus(onBoard);
+        else if (onHome) restoreHomeFocus(onHome);
+      }
+    } else if (overlayChanged) {
+      renderOverlay(pass);
+    } else {
+      recordPassSignatures(pass);
     }
   }
 }
@@ -1245,7 +1427,7 @@ function submitForm(form) {
   invalidateActiveIndex();
   persist();
   if (created && summonBlock) linkGhostBlock(summonBlock, created.id);
-  closeSheet();
+  closeSheet({ rerenderMain: true });
 }
 
 /**
@@ -1274,10 +1456,10 @@ function summonFromBlock(blockId) {
   summonAt = null;
   summonBlock = { pageId: page.id, blockId, title: (block.text ?? '').trim().slice(0, 80) };
   formErrors = {};
-  render();
+  renderSheet();
 }
 
-function closeSheet() {
+function closeSheet({ rerenderMain = false } = {}) {
   const block = summonBlock && CSS.escape(summonBlock.blockId);
   const opener = editingId !== 'new'
     ? `[data-action="edit"][data-id="${CSS.escape(editingId ?? '')}"]`
@@ -1291,7 +1473,8 @@ function closeSheet() {
   summonAt = null;
   summonBlock = null;
   formErrors = {};
-  render();
+  if (rerenderMain) render();
+  else renderSheet();
   if (!app.querySelector('.overlay')) {
     (app.querySelector(opener) ?? app.querySelector('#view-title'))?.focus({ preventScroll: true });
   }
@@ -1530,7 +1713,7 @@ function doHideOverlay(id) {
   hiddenUntil = hideOverlay(hiddenUntil, id, now());
   tickScheduler?.reschedule();
   if (openedId === id) openedId = null;
-  render();
+  renderOverlay();
   if (!app.querySelector('.overlay')) {
     const cardButton = app.querySelector(`.card[data-id="${CSS.escape(id)}"] [data-action=exorcise]`);
     (cardButton ?? app.querySelector('#view-title'))?.focus({ preventScroll: true });
@@ -1553,7 +1736,9 @@ function moveBoardCard(id, to) {
   boardMenuId = null;
   if (to === from) return;
   if (to === 'Banished') {
-    render(); // closes the menu; the card stays in place for the banish animation
+    app.querySelectorAll('[data-action="board-menu"][aria-expanded="true"]').forEach((button) => {
+      toggleDisclosure(button, { open: false, root: app });
+    });
     doExorcise(id);
     return;
   }
@@ -1906,13 +2091,29 @@ function newGrimoireSubPage() {
   announce(`Sub-page added under “${parent.title}”.`);
 }
 
-/** Shows or hides the sub-pages of one Page_Tree row (14.2). */
+/** Shows or hides the sub-pages of one Page_Tree row (14.2) in place without rebuilding the tree. */
 function togglePageTree(id) {
   if (!pages.some((p) => p.id === id)) return;
   if (pageTreeOpen.has(id)) pageTreeOpen.delete(id);
   else pageTreeOpen.add(id);
-  render();
-  app.querySelector(`[data-action="pg-toggle"][data-page="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  const btn = app.querySelector(`[data-action="pg-toggle"][data-page="${CSS.escape(id)}"]`);
+  const sub = pageTreeSublist(pages, id, pageTreeOpen);
+  if (!btn || !sub) {
+    render();
+    app.querySelector(`[data-action="pg-toggle"][data-page="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  const li = btn.closest('li');
+  const existingSub = li?.querySelector(`:scope > #pg-sub-${CSS.escape(id)}`) ?? app.querySelector(`#pg-sub-${CSS.escape(id)}`);
+  btn.setAttribute('aria-expanded', String(sub.open));
+  btn.setAttribute('aria-label', sub.ariaLabel);
+  if (sub.open) {
+    if (existingSub) existingSub.outerHTML = sub.html;
+    else li?.insertAdjacentHTML('beforeend', sub.html);
+  } else {
+    existingSub?.remove();
+  }
+  btn.focus({ preventScroll: true });
 }
 
 /** Move under (14.4). A rejected move changes nothing and says why. */
@@ -2104,6 +2305,7 @@ app.addEventListener('click', (e) => {
     case 'filter-type': {
       const type = el.dataset.type === 'all' || Object.hasOwn(TYPES, el.dataset.type) ? el.dataset.type : 'all';
       homeFilter = { ...homeFilter, type };
+      cancelSearchDebounce();
       updateHomeResults();
       break;
     }
@@ -2111,6 +2313,7 @@ app.addEventListener('click', (e) => {
       homeFilter = { text: '', type: 'all' };
       const input = app.querySelector('#home-search');
       if (input) input.value = '';
+      cancelSearchDebounce();
       updateHomeResults();
       input?.focus();
       break;
@@ -2122,7 +2325,7 @@ app.addEventListener('click', (e) => {
       summonAt = null;
       summonBlock = null;
       formErrors = {};
-      render();
+      renderSheet();
       break;
     case 'resurrect': {
       // Opens the Summon form for a NEW reminder pre-filled from the tombstone (4.3).
@@ -2134,7 +2337,7 @@ app.addEventListener('click', (e) => {
       summonAt = null;
       summonBlock = null;
       formErrors = {};
-      render();
+      renderSheet();
       break;
     }
     case 'delete-tomb': {
@@ -2153,8 +2356,11 @@ app.addEventListener('click', (e) => {
     case 'edit': {
       if (!reminders.some((r) => r.id === id)) break;
       const calCell = el.closest?.('.cal-day[data-day]');
-      if (calCell) calActiveDay = calCell.dataset.day;
-      editingId = id; summonDraft = null; summonAt = null; summonBlock = null; formErrors = {}; render(); break;
+      if (calCell) {
+        updateCalendarActiveDayInPlace(calCell.dataset.day);
+        calActiveDay = calCell.dataset.day;
+      }
+      editingId = id; summonDraft = null; summonAt = null; summonBlock = null; formErrors = {}; renderSheet(); break;
     }
     case 'add-calendar': exportToCalendar(id); break;
     case 'cal-day': summonOnDay(el.dataset.day); break;
@@ -2163,9 +2369,17 @@ app.addEventListener('click', (e) => {
     case 'cal-today': moveCalendar(null, '[data-action="cal-today"]'); break;
     case 'cal-more': {
       const day = el.dataset.day;
+      const prevActive = calActiveDay;
+      const prevExpanded = calExpanded;
       calActiveDay = day;
       calExpanded = calExpanded === day ? null : day;
-      render();
+      if (prevActive && prevActive !== day && prevActive !== prevExpanded) {
+        setCalendarCellActive(app.querySelector(`.cal-day[data-day="${CSS.escape(prevActive)}"]`), false);
+      }
+      if (prevExpanded && prevExpanded !== day) {
+        patchCalendarDayCell(prevExpanded);
+      }
+      if (!patchCalendarDayCell(day)) render();
       app.querySelector(`.cal-more[data-day="${CSS.escape(day)}"]`)?.focus({ preventScroll: true });
       break;
     }
@@ -2197,11 +2411,19 @@ app.addEventListener('click', (e) => {
           invalidateActiveIndex();
           persist();
         });
-        closeSheet();
+        closeSheet({ rerenderMain: true });
       }
       break;
     case 'exorcise': doExorcise(id); break;
     case 'snooze-menu': {
+      const menuId = el.getAttribute('aria-controls');
+      if (menuId && !document.getElementById(menuId)) {
+        const container = el.closest('.card, .haunting-copy');
+        const targetId = el.dataset.id ?? container?.dataset.id;
+        if (container && targetId) {
+          container.insertAdjacentHTML('beforeend', snoozeMenu(esc(targetId), esc(menuId)));
+        }
+      }
       toggleDisclosure(el, { root: app });
       break;
     }
@@ -2265,6 +2487,7 @@ app.addEventListener('click', (e) => {
         calExpanded = null;
         calActiveDay = null;
         cancelPageSave();
+        cancelSearchDebounce();
         openPageId = null;
         boardMenuId = null;
         view = 'home';
@@ -2290,11 +2513,15 @@ app.addEventListener('click', (e) => {
   }
 });
 
-// Home search: filter as the user types, re-drawing only the results (5.3).
+// Home search: debounce typing updates so rapid keystrokes coalesce, keeping focus and caret stable (5.3).
 app.addEventListener('input', (e) => {
   if (e.target.id !== 'home-search') return;
   homeFilter = { ...homeFilter, text: e.target.value };
-  updateHomeResults();
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = 0;
+    updateHomeResults();
+  }, SEARCH_DEBOUNCE_MS);
 });
 
 // Master_Volume slider: apply while dragging, save when released (17.7).
@@ -2415,7 +2642,7 @@ document.addEventListener('keydown', (e) => {
     summonAt = null;
     summonBlock = null;
     formErrors = {};
-    render();
+    renderSheet();
     return;
   }
   if (e.key !== 'Tab') return;
