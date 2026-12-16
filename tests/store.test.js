@@ -194,4 +194,12 @@ describe('store load/save with localStorage', () => {
     expect(saveSettings({ ...loadSettings(), keepUndoOpen: true })).toBe(true);
     expect(loadSettings().keepUndoOpen).toBe(true);
   });
+
+  it('defaults musicOn to false (opt-in) while preserving saved musicOn: true', () => {
+    expect(defaultSettings.musicOn).toBe(false);
+    expect(loadSettings().musicOn).toBe(false);
+
+    expect(saveSettings({ ...loadSettings(), musicOn: true })).toBe(true);
+    expect(loadSettings().musicOn).toBe(true);
+  });
 });

@@ -160,11 +160,19 @@ function nodeDepth(node) {
  * @param {boolean} [opts.open] explicit state; toggles when omitted
  * @param {ParentNode | null} [opts.root] optional lookup root
  * @param {boolean} [opts.restoreFocus=false] focus the trigger when closing
+ * @param {(trigger: HTMLElement) => (HTMLElement | null)} [opts.ensurePanel] optional lazy panel mounter
  * @returns {{ open: boolean, trigger: HTMLElement, panel: HTMLElement } | null}
  */
-export function toggleDisclosure(trigger, { open, root = null, restoreFocus = false } = {}) {
+export function toggleDisclosure(trigger, { open, root = null, restoreFocus = false, ensurePanel } = {}) {
   if (!trigger) return null;
-  const panel = resolveControlledPanel(trigger, root);
+  let panel = resolveControlledPanel(trigger, root);
+  if (!panel && open !== false && typeof ensurePanel === 'function') {
+    panel = ensurePanel(trigger) ?? resolveControlledPanel(trigger, root);
+    if (panel) {
+      const panelId = panel.id || panel.getAttribute?.('id');
+      if (panelId) trigger.setAttribute('aria-controls', panelId);
+    }
+  }
   if (!panel) return null;
   const nextOpen = typeof open === 'boolean' ? open : Boolean(panel.hidden);
   panel.hidden = !nextOpen;

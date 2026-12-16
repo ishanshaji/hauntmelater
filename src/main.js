@@ -24,6 +24,9 @@ import {
   DUE_GROUPS, dayBoundaries, groupByDueEntries, filterActiveEntries, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+import { createCardVisibilityObserver } from './visibility.js';
+
+const cardVisibility = createCardVisibilityObserver();
 
 /** Cached dynamic import() loader that deduplicates in-flight loads and clears failures for retry. */
 function createLazyLoader(load) {
@@ -596,7 +599,7 @@ function snoozeMenu(id, menuId) {
 }
 
 function snoozeButton(menuId, id) {
-  return `<button class="btn" data-action="snooze-menu" data-id="${id}" aria-controls="${menuId}"
+  return `<button class="btn" data-action="snooze-menu" data-id="${id}" data-menu-id="${menuId}"
     aria-expanded="false">Haunt me later</button>`;
 }
 
@@ -689,6 +692,7 @@ function updateHomeResults() {
   if (!region) return;
   const { html, count } = renderHomeResults();
   region.innerHTML = html;
+  cardVisibility.observe(region);
   refreshDueNodes();
   app.querySelectorAll('[data-action=filter-type]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.type === homeFilter.type));
@@ -904,11 +908,31 @@ function summonOnDay(key) {
   renderSheet();
 }
 
+const musicSuppressed = () => gentle() || !settings.soundOn;
+
+function musicSuppressionReason() {
+  if (gentle()) return 'Off in Gentle mode';
+  if (!settings.soundOn) return 'Sound effects are off';
+  return '';
+}
+
 function settingSwitch(key) {
   const isGentle = key === 'gentleMode';
+  const isMusic = key === 'musicOn';
+  const checked = isGentle ? gentle() : isMusic ? (settings.musicOn && !musicSuppressed()) : settings[key];
+  const disabled = (isGentle && reduceMotionMQ?.matches) || (isMusic && musicSuppressed());
   return `<input class="switch" type="checkbox" role="switch" data-setting="${key}"
-    ${(isGentle ? gentle() : settings[key]) ? 'checked' : ''}
-    ${isGentle && reduceMotionMQ?.matches ? 'disabled' : ''}>`;
+    ${checked ? 'checked' : ''}
+    ${disabled ? 'disabled' : ''}>`;
+}
+
+function musicToggleControl(extraClass = '') {
+  const reason = musicSuppressionReason();
+  const classes = extraClass ? `quick-music ${extraClass}` : 'quick-music';
+  return `<label class="${classes}"${reason ? ` data-suppressed="1" title="${reason}"` : ''}>`
+    + `<span>Haunted music</span>`
+    + `<span class="sr-only music-suppressed-note">${reason ? ` (${reason})` : ''}</span>`
+    + `${settingSwitch('musicOn')}</label>`;
 }
 
 function settingsView() {
@@ -1063,7 +1087,10 @@ function overlay(overdue, currentTime = now()) {
     <div class="haunting level-3">
       <div class="portrait-frame">${ghostPortrait(r.type)}</div>
       <div class="haunting-copy">
-        <p class="stage stage-3">Overdue · ${t.ghost}</p>
+        <div class="overlay-head">
+          <p class="stage stage-3">Overdue · ${t.ghost}</p>
+          <label class="quick-gentle overlay-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
+        </div>
         <h2 id="ov-title">${esc(r.title)}</h2>
         <p class="countdown" data-due="${esc(r.dueAt)}">${formatCountdown(r.dueAt, currentTime)}</p>
         <p class="whisper" id="ov-quote">${esc(SPOOKY_LINES[r.type][3])}</p>
@@ -1075,6 +1102,7 @@ function overlay(overdue, currentTime = now()) {
           <button class="btn ghosty" data-action="hide-overlay" data-id="${id}">Hide for 5 minutes</button>
         </div>
         ${r.bargained && r.id === refusedId ? '<p class="whisper">The ghost refuses your bargain.</p>' : ''}
+        <div class="overlay-audio">${musicToggleControl('overlay-music')}</div>
       </div>
     </div>
   </div>`;
@@ -1220,7 +1248,10 @@ function ensureShell(currentTime) {
       <header class="topbar">
         <div class="mobile-brand">${brand()}</div>
         <span class="today">${dateLabel.format(currentTime)}</span>
-        <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
+        <div class="topbar-controls">
+          ${musicToggleControl()}
+          <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
+        </div>
       </header>
       <main id="main-content" class="canvas" tabindex="-1" data-view="${view}"></main>
     </div>
@@ -1231,6 +1262,28 @@ function ensureShell(currentTime) {
   sheetRootEl = app.querySelector('#sheet-root');
   overlayRootEl = app.querySelector('#overlay-root');
   todayEl = app.querySelector('.today');
+}
+
+function syncMusicSwitches() {
+  const suppressed = musicSuppressed();
+  const reason = musicSuppressionReason();
+  const effectiveChecked = Boolean(settings.musicOn && !suppressed);
+  app.querySelectorAll('[data-setting="musicOn"]').forEach((control) => {
+    control.checked = effectiveChecked;
+    control.disabled = suppressed;
+    const wrapper = control.closest('.quick-music');
+    if (wrapper) {
+      if (suppressed) {
+        wrapper.dataset.suppressed = '1';
+        wrapper.title = reason;
+      } else {
+        delete wrapper.dataset.suppressed;
+        wrapper.removeAttribute('title');
+      }
+      const note = wrapper.querySelector('.music-suppressed-note');
+      if (note) note.textContent = reason ? ` (${reason})` : '';
+    }
+  });
 }
 
 function syncShellChrome(currentTime) {
@@ -1246,6 +1299,7 @@ function syncShellChrome(currentTime) {
     quickGentle.checked = gentle();
     quickGentle.disabled = Boolean(reduceMotionMQ?.matches);
   }
+  syncMusicSwitches();
 }
 
 /** Update only `#sheet-root` (and `#overlay-root` when sheets open/close) + `.app-frame[inert]`. */
@@ -1301,6 +1355,7 @@ function render(tickPass = null) {
   applyPreferences(pass.maxLevel);
   syncTitle();
   if (!settings.onboarded) {
+    cardVisibility.disconnect();
     app.innerHTML = onboarding();
     appFrameEl = null;
     mainContentEl = null;
@@ -1321,6 +1376,7 @@ function render(tickPass = null) {
   lastDateBounds = dayBoundaries(currentTime);
   mainContentEl.dataset.view = view;
   mainContentEl.innerHTML = main;
+  cardVisibility.observe(mainContentEl);
   sheetRootEl.innerHTML = `${sheet()}${importDialog()}`;
   overlayRootEl.innerHTML = haunting;
   syncAppFrameInert();
@@ -2468,7 +2524,9 @@ window.addEventListener('beforeunload', flushPageSave);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushPageSave(); });
 
 app.addEventListener('click', (e) => {
-  if (wantMusic()) sounds.music(true); // first gesture unlocks autoplay
+  if (wantMusic() && !e.target.closest?.('.quick-music, [data-setting="musicOn"]')) {
+    sounds.music(true); // first gesture unlocks autoplay
+  }
   const skip = e.target.closest('.skip-link');
   if (skip) {
     e.preventDefault();
@@ -2603,15 +2661,19 @@ app.addEventListener('click', (e) => {
       break;
     case 'exorcise': doExorcise(id); break;
     case 'snooze-menu': {
-      const menuId = el.getAttribute('aria-controls');
-      if (menuId && !document.getElementById(menuId)) {
-        const container = el.closest('.card, .haunting-copy');
-        const targetId = el.dataset.id ?? container?.dataset.id;
-        if (container && targetId) {
-          container.insertAdjacentHTML('beforeend', snoozeMenu(esc(targetId), esc(menuId)));
-        }
-      }
-      toggleDisclosure(el, { root: app });
+      toggleDisclosure(el, {
+        root: app,
+        ensurePanel: (trigger) => {
+          const menuId = trigger.dataset.menuId || trigger.getAttribute('aria-controls');
+          if (!menuId) return null;
+          const existing = document.getElementById(menuId);
+          if (existing) return existing;
+          const targetId = trigger.dataset.id ?? trigger.closest('.card, .haunting-copy')?.dataset.id;
+          if (!targetId) return null;
+          trigger.insertAdjacentHTML('afterend', snoozeMenu(esc(targetId), esc(menuId)));
+          return document.getElementById(menuId);
+        },
+      });
       break;
     }
     case 'snooze': doSnooze(id, el.dataset.opt); break;
@@ -2634,8 +2696,30 @@ app.addEventListener('click', (e) => {
       app.querySelectorAll('[data-action="board-menu"][aria-expanded="true"]').forEach((button) => {
         toggleDisclosure(button, { open: false, root: app });
       });
-      boardMenuId = opening ? id : null;
-      if (opening) toggleDisclosure(el, { open: true, root: app });
+      if (!opening) {
+        boardMenuId = null;
+        break;
+      }
+      const menuId = `bm-${id}`;
+      let panel = document.getElementById(menuId);
+      if (!panel) {
+        const board = boardLoader.get();
+        const r = board ? reminders.find((x) => x.id === id && x.status === 'active') : null;
+        const col = r ? board.columnOf(r, now()) : null;
+        if (!r || !col || col === 'Banished') {
+          boardMenuId = null;
+          break;
+        }
+        el.insertAdjacentHTML('afterend', board.moveMenuPanel(r, col, false));
+        panel = document.getElementById(menuId);
+      }
+      if (!panel) {
+        boardMenuId = null;
+        break;
+      }
+      el.setAttribute('aria-controls', menuId);
+      boardMenuId = id;
+      toggleDisclosure(el, { open: true, root: app });
       break;
     }
     case 'board-move': moveBoardCard(id, el.dataset.to); break;
@@ -2757,6 +2841,7 @@ app.addEventListener('change', (e) => {
   app.querySelectorAll('[data-setting]').forEach((control) => {
     if (control.dataset.setting === key) control.checked = settings[key];
   });
+  if (key === 'musicOn' || key === 'gentleMode' || key === 'soundOn') syncMusicSwitches();
 });
 
 // Keyboard: ARIA grid navigation across Calendar days with roving tabindex.
@@ -2845,8 +2930,10 @@ document.addEventListener('keydown', (e) => {
   trapFocusKeydown(e, dialog);
 });
 reduceMotionMQ?.addEventListener?.('change', () => {
-  if (editingId || exorcising || gaming) applyPreferences();
-  else render();
+  if (editingId || exorcising || gaming) {
+    applyPreferences();
+    syncShellChrome(now());
+  } else render();
 });
 
 /* -------------------------------- boot -------------------------------- */
@@ -2879,31 +2966,6 @@ tickScheduler = createTickScheduler({
     });
   },
 });
-function scheduleChunkPrefetch() {
-  if (navigator.connection?.saveData) return;
-  const loaders = [
-    calendarLoader, boardLoader, pagesLoader, graveyardLoader, settingsLoader, gamesLoader, backupLoader, icsLoader,
-  ];
-  const schedule = (fn, timeout) => (
-    typeof window.requestIdleCallback === 'function'
-      ? window.requestIdleCallback(fn, { timeout })
-      : setTimeout(fn, timeout)
-  );
-  schedule(() => {
-    let i = 0;
-    const next = () => {
-      if (i >= loaders.length || navigator.connection?.saveData) return;
-      const loader = loaders[i++];
-      if (loader.get()) {
-        next();
-        return;
-      }
-      loader.load().catch(() => {}).finally(() => schedule(next, 2000));
-    };
-    next();
-  }, 1500);
-}
-
 syncHash(true);
 render();
 if (!document.hidden) tick();
@@ -2913,4 +2975,3 @@ document.addEventListener('visibilitychange', () => tickScheduler.onVisibilityCh
 if (settings.onboarded && loaderForView(view) && !loaderForView(view).get()) {
   showView(view);
 }
-scheduleChunkPrefetch();

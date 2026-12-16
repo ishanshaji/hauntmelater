@@ -5,6 +5,7 @@ import { HOUR, MINUTE } from '../src/logic.js';
 import { buildActiveIndex } from '../src/tick.js';
 import { DUE_GROUPS, groupByDue, groupByDueEntries, filterReminders, filterActiveEntries } from '../src/due.js';
 import { calendarView, calendarDayCell } from '../src/views/calendar.js';
+import { boardView, moveMenuPanel } from '../src/views/board.js';
 import { pagesView, pageTreeSublist } from '../src/views/pages.js';
 import { toggleDisclosure, closeActiveDisclosureOnEscape } from '../src/a11y-dialog.js';
 
@@ -172,25 +173,36 @@ describe('Lazy snooze menu disclosure & Escape dismissal compatibility', () => {
       return el;
     }
 
-    const trigger = makeEl({ 'aria-controls': 'sm-r1', 'aria-expanded': 'false' });
+    const trigger = makeEl({ 'data-menu-id': 'sm-r1', 'aria-expanded': 'false' });
     trigger.dataset.action = 'snooze-menu';
+    trigger.dataset.menuId = 'sm-r1';
     const root = {
       ownerDocument: doc,
       contains: () => true,
       querySelectorAll: () => (trigger.getAttribute('aria-expanded') === 'true' ? [trigger] : []),
     };
 
-    // Before first click, panel is not mounted in the DOM
+    // Before first click, panel is not mounted and trigger has no dangling aria-controls
     expect(doc.getElementById('sm-r1')).toBeNull();
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
 
-    // First click lazily mounts the hidden panel, then toggleDisclosure opens it
-    const panel = makeEl({ id: 'sm-r1' });
-    panel.hidden = true;
-    nodes.set('sm-r1', panel);
+    // First click lazily mounts the hidden panel via ensurePanel, sets aria-controls, and opens it
+    let mountCount = 0;
+    const ensurePanel = (el) => {
+      mountCount += 1;
+      const mounted = makeEl({ id: el.dataset.menuId });
+      mounted.id = el.dataset.menuId;
+      mounted.hidden = true;
+      nodes.set(el.dataset.menuId, mounted);
+      return mounted;
+    };
 
-    const openState = toggleDisclosure(trigger, { root });
+    const openState = toggleDisclosure(trigger, { root, ensurePanel });
+    const panel = doc.getElementById('sm-r1');
+    expect(mountCount).toBe(1);
     expect(openState.open).toBe(true);
     expect(panel.hidden).toBe(false);
+    expect(trigger.getAttribute('aria-controls')).toBe('sm-r1');
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
     // Escape closes the mounted disclosure and restores focus to the trigger
@@ -203,6 +215,105 @@ describe('Lazy snooze menu disclosure & Escape dismissal compatibility', () => {
     expect(panel.hidden).toBe(true);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.focused).toBe(true);
+
+    // Reopening reuses the mounted panel without mounting a duplicate
+    const reopenState = toggleDisclosure(trigger, { root, ensurePanel });
+    expect(reopenState.open).toBe(true);
+    expect(mountCount).toBe(1);
+  });
+});
+
+describe('Lazy board move menu disclosure & Escape dismissal compatibility', () => {
+  it('mounts board-menu panel on first click, wires aria-controls, and closes on Escape restoring focus', () => {
+    const reminder = makeReminder('b&"1', new Date(NOW + 2 * HOUR).toISOString(), {
+      title: 'Move <ghost>',
+      progress: 'todo',
+    });
+
+    // Initial closed render omits .board-menu and aria-controls
+    const initialHtml = boardView({ reminders: [reminder], now: NOW, openMenu: null });
+    expect(initialHtml).not.toContain('class="board-menu"');
+    expect(initialHtml).not.toContain('aria-controls=');
+
+    const nodes = new Map();
+    const doc = {
+      activeElement: null,
+      getElementById: (id) => nodes.get(id) ?? null,
+    };
+
+    function makeEl(attrs = {}) {
+      const map = new Map(Object.entries(attrs));
+      const el = {
+        hidden: false,
+        ownerDocument: doc,
+        parentNode: null,
+        children: [],
+        dataset: {},
+        focused: false,
+        getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+        setAttribute: (k, v) => map.set(k, String(v)),
+        closest: () => null,
+        contains: (other) => other === el || el.children.includes(other),
+        querySelectorAll: () => [],
+        focus() {
+          this.focused = true;
+          doc.activeElement = this;
+        },
+      };
+      return el;
+    }
+
+    const trigger = makeEl({ 'aria-expanded': 'false' });
+    trigger.dataset.action = 'board-menu';
+    trigger.dataset.id = reminder.id;
+    const root = {
+      ownerDocument: doc,
+      contains: () => true,
+      querySelectorAll: () => (trigger.getAttribute('aria-expanded') === 'true' ? [trigger] : []),
+    };
+
+    const menuId = `bm-${reminder.id}`;
+    expect(doc.getElementById(menuId)).toBeNull();
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
+
+    // First click lazily generates panel markup via moveMenuPanel, mounts it hidden, wires aria-controls, and opens it
+    const panelHtml = moveMenuPanel(reminder, 'Summoned', false);
+    expect(panelHtml).toContain('id="bm-b&amp;&quot;1"');
+    expect(panelHtml).toContain('hidden>');
+
+    const panel = makeEl({ id: menuId });
+    panel.hidden = true;
+    nodes.set(menuId, panel);
+    trigger.setAttribute('aria-controls', menuId);
+
+    let boardMenuId = reminder.id;
+    const openState = toggleDisclosure(trigger, { open: true, root });
+    expect(openState.open).toBe(true);
+    expect(panel.hidden).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe(menuId);
+
+    // Escape closes the mounted disclosure, restores focus to trigger, and clears boardMenuId via onClose
+    const escEvent = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    const closed = closeActiveDisclosureOnEscape(escEvent, root, {
+      selector: '[data-action="board-menu"][aria-expanded="true"]',
+      onClose: ({ trigger: t }) => {
+        if (t.dataset.action === 'board-menu') boardMenuId = null;
+      },
+    });
+    expect(closed).toBe(true);
+    expect(escEvent.defaultPrevented).toBe(true);
+    expect(panel.hidden).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBe(menuId);
+    expect(trigger.focused).toBe(true);
+    expect(boardMenuId).toBeNull();
+
+    // Subsequent open reuses the already-mounted hidden panel
+    const reopenState = toggleDisclosure(trigger, { open: true, root });
+    expect(reopenState.open).toBe(true);
+    expect(panel.hidden).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
   });
 });
 
@@ -215,12 +326,26 @@ describe('Regression guardrails against full-app rebuilds in src/main.js', () =>
     expect(mainSource).toContain('function renderSheet(');
     expect(mainSource).toContain('function renderOverlay(');
 
-    // card() does not eagerly render snoozeMenu()
+    // card() does not eagerly render snoozeMenu(), and snoozeButton() defers aria-controls
+    const snoozeButtonBlock = mainSource.slice(
+      mainSource.indexOf('function snoozeButton('),
+      mainSource.indexOf('function card('),
+    );
+    expect(snoozeButtonBlock).toContain('data-menu-id=');
+    expect(snoozeButtonBlock).not.toContain('aria-controls=');
+
     const cardBlock = mainSource.slice(
       mainSource.indexOf('function card('),
       mainSource.indexOf('function renderHomeResults('),
     );
     expect(cardBlock).not.toContain('snoozeMenu(');
+
+    const snoozeCaseBlock = mainSource.slice(
+      mainSource.indexOf("case 'snooze-menu':"),
+      mainSource.indexOf("case 'snooze':"),
+    );
+    expect(snoozeCaseBlock).toContain('ensurePanel');
+    expect(snoozeCaseBlock).toContain("insertAdjacentHTML('afterend'");
 
     // #home-search input is debounced by 150 ms
     expect(mainSource).toContain('const SEARCH_DEBOUNCE_MS = 150;');
@@ -237,6 +362,16 @@ describe('Regression guardrails against full-app rebuilds in src/main.js', () =>
     );
     expect(banishedBranch).toContain('toggleDisclosure(');
     expect(banishedBranch).not.toContain('render()');
+
+    // case 'board-menu' lazily mounts moveMenuPanel and wires aria-controls before toggleDisclosure
+    const boardMenuCase = mainSource.slice(
+      mainSource.indexOf("case 'board-menu':"),
+      mainSource.indexOf("case 'board-move':"),
+    );
+    expect(boardMenuCase).toContain('board.moveMenuPanel(');
+    expect(boardMenuCase).toContain("el.setAttribute('aria-controls', menuId)");
+    expect(boardMenuCase).toContain('toggleDisclosure(el, { open: true, root: app })');
+    expect(boardMenuCase).not.toContain('render()');
 
     // tick() gates #main-content rebuilds via viewNeedsReminderTick()
     const tickBlock = mainSource.slice(
