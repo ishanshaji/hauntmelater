@@ -8,7 +8,7 @@ import {
   boardModelEntries,
   setProgress,
 } from '../src/board.js';
-import { boardView } from '../src/views/board.js';
+import { boardView, moveMenuPanel } from '../src/views/board.js';
 import { formatCountdown } from '../src/logic.js';
 
 const NOW = Date.parse('2026-10-31T12:00:00.000Z');
@@ -211,12 +211,7 @@ describe('boardView', () => {
         <span class="stage stage-0">Calm</span></p>
     </div>
     <div class="board-card-actions"><button type="button" class="btn small board-move-btn" data-action="board-menu" data-id="u1"
-      aria-expanded="false" aria-controls="bm-u1">Move to<span class="sr-only">, Mystery</span></button>
-    <div class="board-menu" id="bm-u1" role="group" aria-label="Move Mystery to" hidden>
-      <button type="button" class="btn small"
-        data-action="board-move" data-id="u1" data-to="Summoned">Summoned</button><button type="button" class="btn small complete"
-        data-action="board-move" data-id="u1" data-to="Banished">Banished (Exorcise)</button>
-    </div>
+      aria-expanded="false">Move to<span class="sr-only">, Mystery</span></button>
       <button type="button" class="btn small ghosty board-cal-btn" data-action="add-calendar" data-id="u1">Add to calendar<span class="sr-only">: Mystery</span></button></div>
   </li></ul>
     </section><section class="board-col board-col-banished" data-drop="Banished" aria-labelledby="board-col-banished">
@@ -240,6 +235,41 @@ describe('boardView', () => {
     expect(html).toContain('<p class="board-empty">No ghosts waiting.</p>');
     expect(html).toContain('<p class="board-empty">Nothing in progress.</p>');
     expect(html).toContain('<p class="board-empty">No ghosts banished this week.</p>');
+  });
+
+  it('omits .board-menu and board-move buttons when openMenu is null and matches moveMenuPanel when open', () => {
+    const r1 = rem({
+      id: 'a&"1',
+      title: 'Read <Ch.1> & "notes"',
+      progress: 'todo',
+    });
+    const r2 = rem({
+      id: 'h1',
+      title: 'In progress',
+      progress: 'doing',
+    });
+
+    const closedHtml = boardView({ reminders: [r1, r2], now: NOW, openMenu: null });
+    expect(closedHtml).not.toContain('class="board-menu"');
+    expect(closedHtml).not.toContain('data-action="board-move"');
+    expect(closedHtml).not.toContain('aria-controls=');
+    expect(closedHtml).toContain('aria-expanded="false"');
+
+    const openHtml = boardView({ reminders: [r1, r2], now: NOW, openMenu: r1.id });
+    const openPanel = moveMenuPanel(r1, 'Summoned', true);
+    expect(openHtml).toContain(openPanel);
+    expect(openHtml).toContain('aria-expanded="true" aria-controls="bm-a&amp;&quot;1"');
+    expect(openHtml.match(/class="board-menu"/g)).toHaveLength(1);
+
+    const hiddenPanel = moveMenuPanel(r1, 'Summoned');
+    expect(hiddenPanel).toContain('id="bm-a&amp;&quot;1"');
+    expect(hiddenPanel).toContain('aria-label="Move Read &lt;Ch.1&gt; &amp; &quot;notes&quot; to" hidden>');
+    expect(hiddenPanel).toContain('data-action="board-move" data-id="a&amp;&quot;1" data-to="Haunting"');
+    expect(hiddenPanel).toContain('data-action="board-move" data-id="a&amp;&quot;1" data-to="Banished"');
+
+    expect(moveMenuPanel(r1, 'Banished', false)).toBe('');
+    expect(moveMenuPanel(r1, null, false)).toBe('');
+    expect(moveMenuPanel(null, 'Summoned', false)).toBe('');
   });
 });
 
