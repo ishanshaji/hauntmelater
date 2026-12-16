@@ -282,6 +282,8 @@ h1, h2, h3, p, dl, dd { margin: 0; }
   border-radius: var(--radius);
   background: var(--surface);
   overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 92px;
 }
 .card.level-2, .card.level-3 { border-inline-start: 2px solid var(--danger); }
 .portrait-frame { overflow: hidden; background: #131814; border-radius: 7px; }
@@ -296,6 +298,9 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .level-2 .ghost-portrait { animation: drift 1.8s ease-in-out infinite; }
 .level-3 .ghost-portrait { animation: shiver .7s linear infinite; }
 .card.level-2 .portrait-frame { animation: flicker 2.4s steps(1) infinite; }
+:is(.card, .board-card, .pg-ghost)[data-offscreen="1"]:not(.exorcising) :is(.ghost-portrait, .portrait-frame) {
+  animation-play-state: paused;
+}
 .card h3 { font-weight: 600; font-size: 1.015rem; overflow-wrap: anywhere; }
 .card-due { display: grid; justify-items: start; gap: 1px; }
 .countdown { font-variant-numeric: tabular-nums; font-weight: 600; }

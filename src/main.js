@@ -24,6 +24,9 @@ import {
   DUE_GROUPS, dayBoundaries, groupByDueEntries, filterActiveEntries, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+import { createCardVisibilityObserver } from './visibility.js';
+
+const cardVisibility = createCardVisibilityObserver();
 
 /** Cached dynamic import() loader that deduplicates in-flight loads and clears failures for retry. */
 function createLazyLoader(load) {
@@ -689,6 +692,7 @@ function updateHomeResults() {
   if (!region) return;
   const { html, count } = renderHomeResults();
   region.innerHTML = html;
+  cardVisibility.observe(region);
   refreshDueNodes();
   app.querySelectorAll('[data-action=filter-type]').forEach((b) => {
     b.setAttribute('aria-pressed', String(b.dataset.type === homeFilter.type));
@@ -1301,6 +1305,7 @@ function render(tickPass = null) {
   applyPreferences(pass.maxLevel);
   syncTitle();
   if (!settings.onboarded) {
+    cardVisibility.disconnect();
     app.innerHTML = onboarding();
     appFrameEl = null;
     mainContentEl = null;
@@ -1321,6 +1326,7 @@ function render(tickPass = null) {
   lastDateBounds = dayBoundaries(currentTime);
   mainContentEl.dataset.view = view;
   mainContentEl.innerHTML = main;
+  cardVisibility.observe(mainContentEl);
   sheetRootEl.innerHTML = `${sheet()}${importDialog()}`;
   overlayRootEl.innerHTML = haunting;
   syncAppFrameInert();
