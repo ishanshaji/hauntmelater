@@ -19,7 +19,7 @@ import {
 } from '../src/pages.js';
 import { createReminder, exorcise, HOUR } from '../src/logic.js';
 import { validateBackup } from '../src/backup.js';
-import { pagesView } from '../src/views/pages.js';
+import { pagesView, pageTreeSublist } from '../src/views/pages.js';
 
 // Builds a valid Block with the given id.
 const blockWithId = (id) =>
@@ -481,6 +481,24 @@ describe('Ghost_Blocks (Requirement 23.2–23.5)', () => {
       expect(ghostBlockState(ghost, [], NOW).kind).toBe('gone');
       expect(ghostBlockState({ ...ghost, reminderId: null }, [reminder('r1', NOW + HOUR)], NOW).kind).toBe('gone');
     });
+
+    it('matches array behavior when given a Map of reminders and handles numeric dueAt', () => {
+      const overdue = reminder('r1', NOW - 5 * 60 * 1000);
+      const numericDue = reminder('r2', NOW + 30 * 24 * HOUR, { dueAt: NOW + 30 * 24 * HOUR, snoozeCount: 3 });
+      const done = exorcise(reminder('r3', NOW + HOUR), NOW);
+      const list = [overdue, numericDue, done];
+      const byId = new Map(list.map((r) => [r.id, r]));
+
+      expect(ghostBlockState(ghost, byId, NOW)).toEqual(ghostBlockState(ghost, list, NOW));
+      expect(ghostBlockState({ ...ghost, reminderId: 'r2' }, byId, NOW))
+        .toEqual(ghostBlockState({ ...ghost, reminderId: 'r2' }, list, NOW));
+      expect(ghostBlockState({ ...ghost, reminderId: 'r3' }, byId, NOW))
+        .toEqual(ghostBlockState({ ...ghost, reminderId: 'r3' }, list, NOW));
+      expect(ghostBlockState({ ...ghost, reminderId: 'missing' }, byId, NOW))
+        .toEqual({ kind: 'gone', text: GHOST_GONE_TEXT });
+      expect(ghostBlockState({ ...ghost, reminderId: null }, byId, NOW))
+        .toEqual({ kind: 'gone', text: GHOST_GONE_TEXT });
+    });
   });
 });
 
@@ -609,6 +627,119 @@ describe('pagesView tree rendering and indexing', () => {
     expect(leafHtml).toContain('data-page="p499"');
     expect(treeHtml).toContain('id="pg-sub-p0"');
     // Baseline root editor alone took ~1,530 ms at 500 pages; indexed rendering takes <20 ms total.
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  it('preserves first-match reminder semantics in pageEditor when duplicate reminder IDs exist', () => {
+    const first = createReminder(
+      { title: 'First Match', note: '', type: 'study', dueAt: new Date(BASE + HOUR).toISOString(), recurrence: 'none' },
+      BASE - HOUR,
+      'dup',
+    );
+    const second = createReminder(
+      { title: 'Second Match', note: '', type: 'money', dueAt: new Date(BASE + 2 * HOUR).toISOString(), recurrence: 'none' },
+      BASE - HOUR,
+      'dup',
+    );
+    const page = {
+      ...mk('p-dup', null, 'Dup Ghosts', 1),
+      blocks: [{ id: 'g1', kind: 'ghost', text: 'Dup', reminderId: 'dup' }],
+    };
+
+    const html = pagesView({ pages: [page], openPageId: 'p-dup', reminders: [first, second], now: BASE });
+    expect(html).toContain('First Match');
+    expect(html).not.toContain('Second Match');
+  });
+
+  it('computes collapsed tree counts accurately with cyclic stored data in pagesView and pageTreeSublist', () => {
+    const cyclic = [
+      mk('a', 'b', 'Node A', 1),
+      mk('b', 'a', 'Node B', 2),
+      mk('c', 'a', 'Child C', 3),
+      mk('r', null, 'Root R', 4),
+      mk('r-child', 'r', 'Child of R', 5),
+      mk('r-loop', 'r-child', 'Leaf Under Child', 6),
+    ];
+    // For `a`, `b` is already in `seen` (its ancestor) so only `c` counts as an unseen sub-page.
+    const collapsedA = pageTreeSublist(cyclic, 'a', new Set());
+    expect(collapsedA).toEqual({
+      count: 1,
+      open: false,
+      ariaLabel: 'Show 1 sub-page of Node A',
+      html: '',
+    });
+
+    const expandedA = pageTreeSublist(cyclic, 'a', new Set(['a']));
+    expect(expandedA.count).toBe(1);
+    expect(expandedA.open).toBe(true);
+    expect(expandedA.ariaLabel).toBe('Hide 1 sub-page of Node A');
+    expect(expandedA.html).toContain('data-page="c"');
+    expect(expandedA.html).not.toContain('data-page="b"');
+
+    // In pagesView, an expanded root whose collapsed child points back to a seen ancestor excludes the cycle edge.
+    const cycleUnderRoot = [
+      mk('root', 'missing-parent', 'Orphan Root', 1),
+      mk('child', 'root', 'Collapsed Child', 2),
+      mk('leaf', 'child', 'Real Leaf', 3),
+      { ...mk('root', 'child', 'Back Edge', 4) },
+    ];
+    const htmlWithExpandedRoot = pagesView({ pages: cycleUnderRoot, openPageId: null, expanded: new Set(['root']) });
+    expect(htmlWithExpandedRoot).toContain('Show 1 sub-page of Collapsed Child');
+    expect(htmlWithExpandedRoot).not.toContain('id="pg-sub-child"');
+
+    // Collapsed root tree view shows accurate child count without rendering sublist.
+    const collapsedTree = pagesView({ pages: cyclic, openPageId: null, expanded: new Set() });
+    expect(collapsedTree).toContain('Show 1 sub-page of Root R');
+    expect(collapsedTree).not.toContain('id="pg-sub-r"');
+  });
+
+  it('handles 200 ghost blocks x 2,000 reminders and 1,000 collapsed pages without scaling stalls', () => {
+    const reminders = [];
+    for (let i = 0; i < 2000; i++) {
+      reminders.push(
+        createReminder(
+          {
+            title: `Reminder ${i}`,
+            note: '',
+            type: 'study',
+            dueAt: new Date(BASE + (i - 100) * HOUR).toISOString(),
+            recurrence: 'none',
+          },
+          BASE - HOUR,
+          `r-${i}`,
+        ),
+      );
+    }
+    const ghostBlocks = [];
+    for (let i = 0; i < 200; i++) {
+      ghostBlocks.push({ id: `gb-${i}`, kind: 'ghost', text: `Ghost ${i}`, reminderId: `r-${1999 - i}` });
+    }
+    const editorPage = { ...mk('p-ghosts', null, 'Haunted', 1), blocks: ghostBlocks };
+
+    const collapsedPages = [];
+    for (let r = 0; r < 5; r++) {
+      collapsedPages.push(mk(`root-${r}`, null, `Root ${r}`, r));
+    }
+    for (let i = 0; i < 995; i++) {
+      collapsedPages.push(mk(`child-${i}`, `root-${i % 5}`, `Child ${i}`, i + 10));
+    }
+
+    const start = performance.now();
+    const editorHtml = pagesView({ pages: [editorPage], openPageId: 'p-ghosts', reminders, now: BASE });
+    const treeHtml = pagesView({ pages: collapsedPages, openPageId: null, expanded: new Set() });
+    const sublist = pageTreeSublist(collapsedPages, 'root-0', new Set());
+    const elapsed = performance.now() - start;
+
+    expect(editorHtml).toContain('Reminder 1999');
+    expect(editorHtml).toContain('Reminder 1800');
+    expect(treeHtml).toContain('Show 199 sub-pages of Root 0');
+    expect(treeHtml).not.toContain('id="pg-sub-');
+    expect(sublist).toEqual({
+      count: 199,
+      open: false,
+      ariaLabel: 'Show 199 sub-pages of Root 0',
+      html: '',
+    });
     expect(elapsed).toBeLessThan(250);
   });
 });

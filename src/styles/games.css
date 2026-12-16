@@ -79,7 +79,14 @@
   background: var(--ground);
   color: var(--ink);
 }
-.typing-field input[aria-invalid="true"] { border-color: var(--danger); }
+.typing-field input[aria-invalid="true"] {
+  padding: 7px 9px;
+  border: 2px dashed var(--danger);
+}
+.typing-error {
+  margin-top: 6px;
+  font-size: .875rem;
+}
 .typing-field input:disabled { opacity: .7; }
 
 /* Memory_Game (Req 22). 4 × 2 cards; a matched card gets a thicker accent border, not color alone. */
