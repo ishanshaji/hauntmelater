@@ -14,7 +14,7 @@
 .stats dt { color: var(--muted); font-size: .8125rem; }
 .stats dd { font-size: 1.8rem; font-variant-numeric: tabular-nums; line-height: 1.2; }
 .tombs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--gap); }
-.tomb { padding: 13px 16px; border-radius: var(--radius); background: var(--surface); }
+.tomb { padding: 13px 16px; border-radius: var(--radius); background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 168px; }
 .tomb-svg { float: right; width: 26px; height: 31px; margin-left: 8px; color: var(--faint); }
 .tomb h3 { font-size: 1rem; overflow-wrap: anywhere; }
 .tomb p { font-size: .8125rem; }
