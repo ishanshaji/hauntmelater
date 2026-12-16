@@ -3,7 +3,7 @@
 
 import '../styles/games.css';
 import {
-  GRID_CELLS, spawnSequence, banishScore, banishWin, banishKeyCell, banishHelpText,
+  GRID_CELLS, spawnSequence, banishScore, banishWin, banishGridMove, banishKeyCell, banishHelpText,
 } from '../games/banish.js';
 import {
   normalizeIncantation, typingMatches, typingSeconds, correctPrefixLength, typingScore,
@@ -97,7 +97,7 @@ export function renderGameStats(items) {
  * @param {object} opts
  * @param {number} [opts.hauntLevel=0] Haunt_Level of the linked Reminder (win threshold, 20.4)
  * @param {boolean} [opts.practice=false] practice game: win at 5 hits
- * @param {boolean} [opts.gentle=false] Gentle_Mode: no flicker, no sound, time limit doubled
+ * @param {boolean} [opts.gentle=false] Gentle_Mode: no flicker, no sound, starts untimed by default
  * @param {number} [opts.seed] Seeded_RNG seed for the spawn order (caller passes Date.now())
  * @param {(cue: 'hit'|'miss'|'win'|'loss') => void} [opts.sound] optional sound callback
  * @param {string} [opts.title] heading text
@@ -116,9 +116,13 @@ export function playBanish({
     let misses = 0;
     let spawnIndex = -1;
     let ghostCell = -1;
+    let activeCell = 0;
+    let untimed = Boolean(gentle);
+    let remainingMs = duration;
+    let timerStartedAt = 0;
     let finished = false;
     let outcome = null;
-    let lastAnnouncedSecond = Math.ceil(duration / 1000);
+    let lastAnnouncedSecond = Math.ceil(remainingMs / 1000);
     let spawnTimer = 0;
     let clockTimer = 0;
     let endTimer = 0;
@@ -127,6 +131,9 @@ export function playBanish({
       clearInterval(spawnTimer);
       clearInterval(clockTimer);
       clearTimeout(endTimer);
+      spawnTimer = 0;
+      clockTimer = 0;
+      endTimer = 0;
     }
 
     const { root, $, close } = mountGameDialog({
@@ -135,6 +142,23 @@ export function playBanish({
       escapeResult: () => outcome ?? { result: 'skip', score: 0 },
       cleanup: () => { stopTimers(); finished = true; },
       onKey(event) {
+        if (!finished && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const activeEl = document.activeElement;
+          const focusedCell = (event.target && typeof event.target.closest === 'function'
+            ? event.target.closest('.banish-cell')
+            : null) ?? (activeEl && typeof activeEl.closest === 'function'
+            ? activeEl.closest('.banish-cell')
+            : null);
+          if (focusedCell && root.contains(focusedCell)) {
+            const next = banishGridMove(Number(focusedCell.dataset.cell), event.key);
+            if (next >= 0) {
+              event.preventDefault();
+              event.stopPropagation();
+              setActiveCell(next, { focus: true });
+              return;
+            }
+          }
+        }
         const cell = banishKeyCell(event, { shortcutsOn, finished });
         if (cell >= 0) {
           event.preventDefault();
@@ -151,17 +175,18 @@ export function playBanish({
         ${renderGameStats([
           { label: 'Hits', ref: 'hits', value: 0, suffix: ` / ${target}` },
           { label: 'Misses', ref: 'misses', value: 0 },
-          { label: 'Time', ref: 'time', value: Math.ceil(duration / 1000), suffix: 's' },
+          { label: 'Time', ref: 'time', value: untimed ? 'Off' : `${Math.ceil(remainingMs / 1000)}s` },
         ])}
         <p class="sr-only" role="status" aria-live="polite" data-ref="live"></p>
         <div class="banish-grid" role="group" aria-label="Haunted grid">
           ${Array.from({ length: GRID_CELLS }, (_, i) => `
-            <button type="button" class="banish-cell" data-cell="${i}" aria-label="Cell ${i + 1}, empty">
+            <button type="button" class="banish-cell" data-cell="${i}" tabindex="${i === 0 ? '0' : '-1'}" aria-label="Cell ${i + 1}, empty">
               <span class="cell-num" aria-hidden="true">${i + 1}</span>
             </button>`).join('')}
         </div>
         <div class="game-result" data-ref="result" hidden></div>
         <div class="game-actions">
+          <button type="button" class="btn ghosty" data-ref="untimed" aria-pressed="${untimed ? 'true' : 'false'}">Turn off timer</button>
           <button type="button" class="btn ghosty" data-ref="skip">Skip</button>
           <button type="button" class="btn primary" data-ref="done" hidden>Continue</button>
         </div>
@@ -170,9 +195,21 @@ export function playBanish({
 
     const cells = [...root.querySelectorAll('.banish-cell')];
     const live = $('live');
-    const startedAt = performance.now();
 
     const announce = (text) => { live.textContent = text; };
+
+    const renderTime = (seconds = Math.ceil(remainingMs / 1000)) => {
+      $('time').textContent = untimed ? 'Off' : `${seconds}s`;
+    };
+
+    const setActiveCell = (index, { focus = false } = {}) => {
+      if (index < 0 || index >= cells.length) return;
+      activeCell = index;
+      cells.forEach((el, i) => {
+        el.setAttribute('tabindex', i === activeCell ? '0' : '-1');
+      });
+      if (focus) cells[activeCell].focus({ preventScroll: true });
+    };
 
     const setGhost = (cell) => {
       if (ghostCell >= 0) {
@@ -186,12 +223,24 @@ export function playBanish({
         el.classList.add('has-ghost');
         el.insertAdjacentHTML('beforeend', `<span class="ghost">${GHOST_SVG}</span>`);
         el.setAttribute('aria-label', `Cell ${cell + 1}, ghost`);
+        announce(`Ghost in cell ${cell + 1}.`);
       }
     };
 
     const spawnNext = () => {
       spawnIndex += 1;
-      if (spawnIndex >= spawns.length) { setGhost(-1); return; }
+      if (spawnIndex >= spawns.length) {
+        if (!untimed) { setGhost(-1); return; }
+        const prev = spawns.length ? spawns[spawns.length - 1] : -1;
+        const extra = spawnSequence(seed + spawns.length + 1, Math.max(target, 16));
+        if (extra.length && extra[0] === prev) {
+          extra[0] = (extra[0] + 1) % GRID_CELLS;
+          if (extra.length > 1 && extra[0] === extra[1]) {
+            extra[0] = (extra[0] + 1) % GRID_CELLS;
+          }
+        }
+        spawns.push(...extra);
+      }
       setGhost(spawns[spawnIndex]);
     };
 
@@ -200,34 +249,79 @@ export function playBanish({
       $('misses').textContent = String(misses);
     };
 
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((remainingMs - (performance.now() - timerStartedAt)) / 1000));
+      renderTime(left);
+      if (left !== lastAnnouncedSecond && left > 0 && left % 5 === 0) announce(`${left} seconds left.`);
+      lastAnnouncedSecond = left;
+    };
+
+    function startTimers() {
+      stopTimers();
+      timerStartedAt = performance.now();
+      lastAnnouncedSecond = Math.ceil(remainingMs / 1000);
+      renderTime(lastAnnouncedSecond);
+      spawnTimer = setInterval(spawnNext, SPAWN_MS);
+      clockTimer = setInterval(tick, 250);
+      endTimer = setTimeout(() => finish(), remainingMs);
+    }
+
+    function toggleUntimed() {
+      if (finished) return;
+      if (!untimed) {
+        remainingMs = Math.max(0, remainingMs - (performance.now() - timerStartedAt));
+        untimed = true;
+        stopTimers();
+        $('untimed').setAttribute('aria-pressed', 'true');
+        renderTime();
+        if (hits >= target) {
+          finish();
+          return;
+        }
+        announce('Timer off.');
+        if (ghostCell < 0) spawnNext();
+      } else {
+        untimed = false;
+        $('untimed').setAttribute('aria-pressed', 'false');
+        if (remainingMs <= 0) {
+          finish();
+          return;
+        }
+        startTimers();
+        announce(`Timer on. ${Math.ceil(remainingMs / 1000)} seconds left.`);
+      }
+    }
+
     function strike(cell) {
       if (finished || cell < 0 || cell >= GRID_CELLS) return;
       if (cell === ghostCell) {
         hits += 1;
         setGhost(-1);
         cue('hit');
+        updateStats();
+        if (untimed) {
+          if (hits >= target) {
+            finish();
+            return;
+          }
+          spawnNext();
+          return;
+        }
         announce(`Hit. ${hits} of ${target}.`);
       } else {
         misses += 1;
         cue('miss');
+        updateStats();
         announce(`Miss. ${misses} ${misses === 1 ? 'miss' : 'misses'}.`);
       }
-      updateStats();
     }
-
-    const tick = () => {
-      const left = Math.max(0, Math.ceil((duration - (performance.now() - startedAt)) / 1000));
-      $('time').textContent = String(left);
-      if (left !== lastAnnouncedSecond && left > 0 && left % 5 === 0) announce(`${left} seconds left.`);
-      lastAnnouncedSecond = left;
-    };
 
     function finish() {
       if (finished) return;
       finished = true;
       stopTimers();
       setGhost(-1);
-      $('time').textContent = '0';
+      renderTime(0);
       cells.forEach((c) => { c.disabled = true; });
       const score = banishScore(hits, misses);
       const won = banishWin(hits, hauntLevel, practice);
@@ -238,6 +332,7 @@ export function playBanish({
       resultEl.innerHTML = `<p class="game-verdict">${won ? 'The ghosts are banished.' : 'The ghosts linger.'}</p>
         <p class="dim">${hits} ${hits === 1 ? 'hit' : 'hits'}, ${misses} ${misses === 1 ? 'miss' : 'misses'}. Score ${score}.</p>`;
       announce(`${won ? 'You win' : 'You lose'}. Score ${score}.`);
+      $('untimed').hidden = true;
       $('skip').hidden = true;
       $('done').hidden = false;
       $('done').focus();
@@ -245,14 +340,18 @@ export function playBanish({
 
     root.addEventListener('click', (event) => {
       const cellEl = event.target.closest('.banish-cell');
-      if (cellEl) { strike(Number(cellEl.dataset.cell)); return; }
+      if (cellEl) {
+        const index = Number(cellEl.dataset.cell);
+        setActiveCell(index);
+        strike(index);
+        return;
+      }
+      if (event.target.closest('[data-ref="untimed"]')) { toggleUntimed(); return; }
       if (event.target.closest('[data-ref="skip"]')) { close({ result: 'skip', score: 0 }); return; }
       if (event.target.closest('[data-ref="done"]') && outcome) close(outcome);
     });
 
-    spawnTimer = setInterval(spawnNext, SPAWN_MS);
-    clockTimer = setInterval(tick, 250);
-    endTimer = setTimeout(() => finish(), duration);
+    if (!untimed) startTimers();
     spawnNext();
     root.querySelector('#banish-title').focus({ preventScroll: true });
   });

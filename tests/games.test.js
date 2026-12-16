@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import fc from 'fast-check';
 import {
-  GRID_CELLS, spawnSequence, banishScore, banishKeyCell, banishHelpText,
+  GRID_CELLS, spawnSequence, banishScore, banishGridMove, banishKeyCell, banishHelpText,
 } from '../src/games/banish.js';
+import { playBanish, SPAWN_MS, BANISH_MS } from '../src/views/games.js';
+import { getFocusableElements } from '../src/a11y-dialog.js';
 import { canTriggerSummonKey } from '../src/logic.js';
 import {
   normalizeIncantation,
@@ -120,10 +122,453 @@ describe('Banish_Game logic', () => {
     expect(banishKeyCell({ key: '3' }, { shortcutsOn: true, finished: true })).toBe(-1);
   });
 
-  it('banishHelpText omits the 1 to 9 instruction when shortcutsOn is false', () => {
+  it('banishGridMove navigates the 3x3 grid with edge clamping and Home/End', () => {
+    // Interior cell 4 (row 1, col 1)
+    expect(banishGridMove(4, 'ArrowUp')).toBe(1);
+    expect(banishGridMove(4, 'ArrowDown')).toBe(7);
+    expect(banishGridMove(4, 'ArrowLeft')).toBe(3);
+    expect(banishGridMove(4, 'ArrowRight')).toBe(5);
+    expect(banishGridMove(4, 'Home')).toBe(0);
+    expect(banishGridMove(4, 'End')).toBe(8);
+
+    // Top-left corner (0) clamps up and left
+    expect(banishGridMove(0, 'ArrowUp')).toBe(0);
+    expect(banishGridMove(0, 'ArrowLeft')).toBe(0);
+    expect(banishGridMove(0, 'ArrowRight')).toBe(1);
+    expect(banishGridMove(0, 'ArrowDown')).toBe(3);
+
+    // Bottom-right corner (8) clamps down and right
+    expect(banishGridMove(8, 'ArrowDown')).toBe(8);
+    expect(banishGridMove(8, 'ArrowRight')).toBe(8);
+    expect(banishGridMove(8, 'ArrowUp')).toBe(5);
+    expect(banishGridMove(8, 'ArrowLeft')).toBe(7);
+
+    // Unrecognized keys or out-of-range cells return -1
+    expect(banishGridMove(4, 'Enter')).toBe(-1);
+    expect(banishGridMove(4, ' ')).toBe(-1);
+    expect(banishGridMove(4, 'Tab')).toBe(-1);
+    expect(banishGridMove(-1, 'ArrowRight')).toBe(-1);
+    expect(banishGridMove(9, 'ArrowLeft')).toBe(-1);
+    expect(banishGridMove(NaN, 'Home')).toBe(-1);
+  });
+
+  it('banishHelpText describes arrow keys and Enter or Space when shortcutsOn is false', () => {
     expect(banishHelpText(5, true)).toBe('Tap each ghost or press its number, 1 to 9. Banish 5 to win.');
-    expect(banishHelpText(5, false)).toBe('Tap each ghost. Banish 5 to win.');
+    expect(banishHelpText(5, false)).toBe('Tap each ghost, or move with arrow keys and press Enter or Space. Banish 5 to win.');
     expect(banishHelpText(7, false)).not.toContain('1 to 9');
+  });
+});
+
+// Minimal DOM environment for testing playBanish in Vitest's Node runtime.
+function installBanishDom() {
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const docListeners = [];
+
+  class FakeElement {
+    constructor(tag, attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.parentNode = null;
+      this.children = [];
+      this.dataset = {};
+      this._attrs = new Map();
+      this._classes = new Set();
+      this._listeners = new Map();
+      this.disabled = false;
+      this.hidden = false;
+      this.inert = false;
+      this.id = '';
+      this.textContent = '';
+      this._innerHTML = '';
+      this.isConnected = false;
+      this.ownerDocument = fakeDoc;
+      this._rects = [{ width: 48, height: 48 }];
+      this._style = { display: 'block', visibility: 'visible' };
+      this.classList = {
+        add: (...names) => names.forEach((n) => this._classes.add(n)),
+        remove: (...names) => names.forEach((n) => this._classes.delete(n)),
+        contains: (n) => this._classes.has(n),
+      };
+      for (const [k, v] of Object.entries(attrs)) this.setAttribute(k, v);
+    }
+
+    get className() { return [...this._classes].join(' '); }
+    set className(v) {
+      this._classes = new Set(String(v).split(/\s+/).filter(Boolean));
+    }
+
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(html) {
+      this._innerHTML = String(html);
+      this.children = [];
+      parseInto(this, this._innerHTML);
+    }
+
+    setAttribute(name, value) {
+      const str = String(value);
+      this._attrs.set(name, str);
+      if (name === 'id') this.id = str;
+      else if (name === 'class') this.className = str;
+      else if (name === 'hidden') this.hidden = true;
+      else if (name === 'disabled') this.disabled = true;
+      else if (name.startsWith('data-')) {
+        const key = name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        this.dataset[key] = str;
+      }
+    }
+
+    getAttribute(name) {
+      if (name === 'hidden') return this.hidden ? '' : null;
+      if (name === 'disabled') return this.disabled ? '' : null;
+      if (name === 'id') return this.id || null;
+      return this._attrs.has(name) ? this._attrs.get(name) : null;
+    }
+
+    append(...nodes) {
+      for (const node of nodes) {
+        node.parentNode = this;
+        this.children.push(node);
+        setConnected(node, this.isConnected);
+      }
+    }
+
+    insertAdjacentHTML(_pos, html) {
+      parseInto(this, String(html));
+    }
+
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      }
+      setConnected(this, false);
+    }
+
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+
+    matches(selector) {
+      return selector.split(',').some((raw) => {
+        const sel = raw.trim();
+        if (!sel) return false;
+        if (sel === ':disabled') return Boolean(this.disabled);
+        if (sel === '[hidden]') return Boolean(this.hidden);
+        if (sel === '[inert]') return Boolean(this.inert);
+        if (sel.startsWith('#')) return this.id === sel.slice(1);
+        if (sel.startsWith('.')) return this._classes.has(sel.slice(1));
+        let rest = sel;
+        const tagMatch = rest.match(/^[a-zA-Z0-9-]+/);
+        if (tagMatch) {
+          if (this.tagName !== tagMatch[0].toUpperCase()) return false;
+          rest = rest.slice(tagMatch[0].length);
+        }
+        const notRe = /:not\(([^)]+)\)/g;
+        let m;
+        while ((m = notRe.exec(rest)) !== null) {
+          if (this.matches(m[1])) return false;
+        }
+        rest = rest.replace(notRe, '');
+        const attrRe = /\[([^=\]]+)(?:="([^"]*)")?\]/g;
+        while ((m = attrRe.exec(rest)) !== null) {
+          const [, name, expected] = m;
+          const val = this.getAttribute(name);
+          if (expected === undefined) {
+            if (val === null) return false;
+          } else if (val !== expected) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+
+    closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+
+    querySelectorAll(selector) {
+      const out = [];
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.matches(selector)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] ?? null;
+    }
+
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+
+    click() {
+      if (this.disabled) return;
+      const event = { target: this, preventDefault() {}, stopPropagation() {} };
+      let cur = this;
+      while (cur) {
+        for (const fn of cur._listeners.get('click') ?? []) fn(event);
+        cur = cur.parentNode;
+      }
+    }
+
+    focus() {
+      fakeDoc.activeElement = this;
+    }
+
+    getClientRects() {
+      return this.hidden ? [] : this._rects;
+    }
+  }
+
+  function setConnected(node, val) {
+    node.isConnected = val;
+    for (const child of node.children) setConnected(child, val);
+  }
+
+  function parseInto(parent, html) {
+    const stack = [parent];
+    const tokenRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+    const voidTags = new Set(['input', 'br', 'hr', 'img', 'path', 'circle', 'ellipse']);
+    let m;
+    while ((m = tokenRe.exec(html)) !== null) {
+      const [, closing, tag, attrStr, text] = m;
+      const top = stack[stack.length - 1];
+      if (text !== undefined) {
+        const trimmed = text.trim();
+        if (trimmed) top.textContent = top.textContent ? `${top.textContent} ${trimmed}` : trimmed;
+      } else if (closing) {
+        if (stack.length > 1) stack.pop();
+      } else {
+        const attrs = {};
+        const attrRe = /([a-zA-Z0-9:-]+)(?:="([^"]*)")?/g;
+        let a;
+        while ((a = attrRe.exec(attrStr)) !== null) {
+          if (a[1] === '/') continue;
+          attrs[a[1]] = a[2] ?? '';
+        }
+        const el = new FakeElement(tag, attrs);
+        top.append(el);
+        const selfClose = attrStr.trim().endsWith('/') || voidTags.has(tag.toLowerCase());
+        if (!selfClose) stack.push(el);
+      }
+    }
+  }
+
+  const fakeDoc = {
+    activeElement: null,
+    defaultView: { getComputedStyle: (el) => el._style },
+    body: null,
+    createElement: (tag) => new FakeElement(tag),
+    addEventListener(type, fn, capture = false) {
+      docListeners.push({ type, fn, capture });
+    },
+    removeEventListener(type, fn, capture = false) {
+      const idx = docListeners.findIndex((l) => l.type === type && l.fn === fn && l.capture === capture);
+      if (idx >= 0) docListeners.splice(idx, 1);
+    },
+    dispatchKey(key, extra = {}) {
+      let prevented = false;
+      const event = {
+        key,
+        target: fakeDoc.activeElement,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        preventDefault() { prevented = true; },
+        stopPropagation() {},
+        ...extra,
+      };
+      for (const l of [...docListeners]) {
+        if (l.type === 'keydown') l.fn(event);
+      }
+      return prevented;
+    },
+  };
+  fakeDoc.body = new FakeElement('body');
+  fakeDoc.body.isConnected = true;
+
+  globalThis.document = fakeDoc;
+  globalThis.HTMLElement = FakeElement;
+
+  return {
+    doc: fakeDoc,
+    restore() {
+      globalThis.document = prevDocument;
+      globalThis.HTMLElement = prevHTMLElement;
+    },
+  };
+}
+
+describe('playBanish DOM accessibility and untimed mode', () => {
+  let dom;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    dom?.restore();
+    dom = null;
+  });
+
+  it('uses roving tabindex and arrow/Home/End navigation across the 3x3 grid', async () => {
+    vi.useFakeTimers();
+    dom = installBanishDom();
+
+    const promise = playBanish({ practice: true, seed: 42, shortcutsOn: false });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const cells = root.querySelectorAll('.banish-cell');
+
+    expect(cells).toHaveLength(9);
+    expect(cells[0].getAttribute('tabindex')).toBe('0');
+    for (let i = 1; i < 9; i++) {
+      expect(cells[i].getAttribute('tabindex')).toBe('-1');
+    }
+
+    // Grid counts as one Tab stop in trapFocusKeydown's focusable list.
+    const focusable = getFocusableElements(root);
+    expect(focusable.filter((el) => el.classList.contains('banish-cell'))).toEqual([cells[0]]);
+
+    // Focus cell 0 and navigate with arrows, End, and Home.
+    cells[0].focus();
+    expect(dom.doc.dispatchKey('ArrowRight')).toBe(true);
+    expect(dom.doc.activeElement).toBe(cells[1]);
+    expect(cells[1].getAttribute('tabindex')).toBe('0');
+    expect(cells[0].getAttribute('tabindex')).toBe('-1');
+
+    expect(dom.doc.dispatchKey('ArrowDown')).toBe(true);
+    expect(dom.doc.activeElement).toBe(cells[4]);
+    expect(cells[4].getAttribute('tabindex')).toBe('0');
+
+    expect(dom.doc.dispatchKey('End')).toBe(true);
+    expect(dom.doc.activeElement).toBe(cells[8]);
+    expect(cells[8].getAttribute('tabindex')).toBe('0');
+
+    expect(dom.doc.dispatchKey('Home')).toBe(true);
+    expect(dom.doc.activeElement).toBe(cells[0]);
+    expect(cells[0].getAttribute('tabindex')).toBe('0');
+
+    // Clean up dialog via Skip.
+    root.querySelector('[data-ref="skip"]').click();
+    await expect(promise).resolves.toEqual({ result: 'skip', score: 0 });
+  });
+
+  it('announces each ghost spawn in the polite status region', async () => {
+    vi.useFakeTimers();
+    dom = installBanishDom();
+
+    const expected = spawnSequence(77, Math.floor(BANISH_MS / SPAWN_MS));
+    const promise = playBanish({ practice: true, seed: 77 });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const live = root.querySelector('[data-ref="live"]');
+
+    expect(live.getAttribute('role')).toBe('status');
+    expect(live.textContent).toBe(`Ghost in cell ${expected[0] + 1}.`);
+
+    vi.advanceTimersByTime(SPAWN_MS);
+    expect(live.textContent).toBe(`Ghost in cell ${expected[1] + 1}.`);
+
+    root.querySelector('[data-ref="skip"]').click();
+    await promise;
+  });
+
+  it('supports untimed mode toggle, completes immediately on final hit, and restarts timers when toggled back on', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    dom = installBanishDom();
+
+    const expected = spawnSequence(19, Math.floor(BANISH_MS / SPAWN_MS));
+    const promise = playBanish({ practice: true, seed: 19 });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const untimedBtn = root.querySelector('[data-ref="untimed"]');
+    const timeEl = root.querySelector('[data-ref="time"]');
+    const cells = root.querySelectorAll('.banish-cell');
+
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(timeEl.textContent).toBe('15s');
+
+    // Advance 3s in timed mode, then turn off timer.
+    vi.advanceTimersByTime(3000);
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+
+    // Active ghost stays put even after long idle time.
+    const activeBefore = cells.findIndex((c) => c.classList.contains('has-ghost'));
+    expect(activeBefore).toBeGreaterThanOrEqual(0);
+    vi.advanceTimersByTime(60000);
+    expect(cells[activeBefore].classList.contains('has-ghost')).toBe(true);
+    expect(root.querySelector('[data-ref="done"]').hidden).toBe(true);
+
+    // Toggle timer back on: restarts with ~12s remaining.
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(timeEl.textContent).toBe('12s');
+
+    // Toggle back off and finish all 5 hits in untimed mode.
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+
+    for (let hit = 0; hit < 5; hit++) {
+      const ghostIdx = cells.findIndex((c) => c.classList.contains('has-ghost'));
+      expect(ghostIdx).toBeGreaterThanOrEqual(0);
+      cells[ghostIdx].click();
+    }
+
+    // Final hit in untimed mode finishes immediately.
+    expect(root.querySelector('[data-ref="done"]').hidden).toBe(false);
+    expect(root.querySelector('[data-ref="untimed"]').hidden).toBe(true);
+    expect(root.querySelector('[data-ref="result"]').hidden).toBe(false);
+    expect(expected.length).toBeGreaterThan(0);
+
+    root.querySelector('[data-ref="done"]').click();
+    await expect(promise).resolves.toEqual({ result: 'win', score: 500 });
+  });
+
+  it('starts Gentle mode untimed by default', async () => {
+    vi.useFakeTimers();
+    dom = installBanishDom();
+
+    const expected = spawnSequence(101, Math.floor((BANISH_MS * 2) / SPAWN_MS));
+    const promise = playBanish({ practice: true, gentle: true, seed: 101 });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const untimedBtn = root.querySelector('[data-ref="untimed"]');
+    const timeEl = root.querySelector('[data-ref="time"]');
+    const cells = root.querySelectorAll('.banish-cell');
+
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+    expect(cells[expected[0]].classList.contains('has-ghost')).toBe(true);
+
+    // Advancing 60s does not expire or move the ghost in Gentle untimed mode.
+    vi.advanceTimersByTime(60000);
+    expect(cells[expected[0]].classList.contains('has-ghost')).toBe(true);
+    expect(root.querySelector('[data-ref="done"]').hidden).toBe(true);
+
+    // Strike 5 ghosts in sequence to win.
+    for (let i = 0; i < 5; i++) {
+      expect(cells[expected[i]].classList.contains('has-ghost')).toBe(true);
+      cells[expected[i]].click();
+    }
+    expect(root.querySelector('[data-ref="done"]').hidden).toBe(false);
+
+    root.querySelector('[data-ref="done"]').click();
+    await expect(promise).resolves.toEqual({ result: 'win', score: 500 });
   });
 });
 
