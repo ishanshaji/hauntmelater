@@ -1063,7 +1063,10 @@ function overlay(overdue, currentTime = now()) {
     <div class="haunting level-3">
       <div class="portrait-frame">${ghostPortrait(r.type)}</div>
       <div class="haunting-copy">
-        <p class="stage stage-3">Overdue · ${t.ghost}</p>
+        <div class="overlay-head">
+          <p class="stage stage-3">Overdue · ${t.ghost}</p>
+          <label class="quick-gentle overlay-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
+        </div>
         <h2 id="ov-title">${esc(r.title)}</h2>
         <p class="countdown" data-due="${esc(r.dueAt)}">${formatCountdown(r.dueAt, currentTime)}</p>
         <p class="whisper" id="ov-quote">${esc(SPOOKY_LINES[r.type][3])}</p>
