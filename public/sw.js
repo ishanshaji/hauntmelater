@@ -5,6 +5,7 @@ const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/icon.svg',
   '/icon-180.png', '/icon-192.png', '/icon-512.png',
 ];
+const PRECACHE_ASSETS = [];
 
 function isRuntimeAsset(pathname) {
   return (
@@ -20,6 +21,21 @@ function isRuntimeAsset(pathname) {
 
 async function cacheShell() {
   const cache = await caches.open(SHELL_CACHE);
+  if (PRECACHE_ASSETS.length > 0) {
+    const urls = [
+      ...new Set([
+        ...SHELL.filter((url) => url !== '/'),
+        ...PRECACHE_ASSETS,
+      ]),
+    ];
+    await cache.addAll(urls);
+    const indexRes = await cache.match('/index.html');
+    if (indexRes) {
+      await cache.put('/', indexRes.clone());
+    }
+    await self.skipWaiting();
+    return;
+  }
   await cache.addAll(SHELL);
   const index = await cache.match('/index.html');
   const html = await index.text();
@@ -43,12 +59,29 @@ async function cacheShell() {
   await self.skipWaiting();
 }
 
+async function pruneStaleAssets() {
+  if (PRECACHE_ASSETS.length === 0) return;
+  const validAssets = new Set(PRECACHE_ASSETS);
+  const cache = await caches.open(SHELL_CACHE);
+  const requests = await cache.keys();
+  await Promise.all(
+    requests
+      .filter((req) => {
+        const rawUrl = typeof req === 'string' ? req : req.url;
+        const { pathname } = new URL(rawUrl, self.location.origin);
+        return pathname.startsWith('/assets/') && !validAssets.has(pathname);
+      })
+      .map((req) => cache.delete(req))
+  );
+}
+
 self.addEventListener('install', (e) => {
   e.waitUntil(cacheShell());
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
     .then((keys) => Promise.all(keys.filter((key) => key.startsWith('hml-') && !ACTIVE_CACHES.has(key)).map((key) => caches.delete(key))))
+    .then(() => pruneStaleAssets())
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
