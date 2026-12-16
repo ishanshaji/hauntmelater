@@ -28,6 +28,20 @@ function createAudioMock({ playRejects = false } = {}) {
   return { AudioMock, instances };
 }
 
+function createWindowMock() {
+  const listeners = new Map();
+  const win = {
+    addEventListener: vi.fn((type, fn) => listeners.set(type, fn)),
+    removeEventListener: vi.fn((type) => listeners.delete(type)),
+  };
+  return {
+    win,
+    trigger(type) {
+      listeners.get(type)?.();
+    },
+  };
+}
+
 describe('sounds.music lazy ambience instantiation', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -70,25 +84,28 @@ describe('sounds.music lazy ambience instantiation', () => {
     expect(AudioMock).not.toHaveBeenCalled();
   });
 
-  it('creates one Audio instance at ambienceTarget and calls play() when enabled later', async () => {
+  it('defers Audio instantiation until pointerdown unlock and starts at ambienceTarget', async () => {
     const { AudioMock, instances } = createAudioMock();
+    const { win, trigger } = createWindowMock();
     vi.stubGlobal('Audio', AudioMock);
+    vi.stubGlobal('window', win);
 
     const { sounds, setAmbienceVolume, ambienceTargetVolume } = await import('../src/audio.js');
 
-    // Boot with music off and update ambience target before Audio exists.
-    sounds.music(false);
+    // Boot with music wanted and update ambience target before unlock.
     setAmbienceVolume(0.26, { fadeMs: 2000 });
+    sounds.music(true);
     expect(ambienceTargetVolume()).toBeCloseTo(0.26, 10);
     expect(AudioMock).not.toHaveBeenCalled();
 
-    // Enabling music later instantiates once with loop: true and current ambienceTarget.
-    sounds.music(true);
+    // First pointerdown unlocks autoplay and instantiates ambience once at ambienceTarget.
+    trigger('pointerdown');
     expect(AudioMock).toHaveBeenCalledTimes(1);
     expect(AudioMock).toHaveBeenCalledWith('/audio/ambience.ogg');
     expect(instances[0].loop).toBe(true);
     expect(instances[0].volume).toBeCloseTo(0.26, 10);
     expect(instances[0].play).toHaveBeenCalledTimes(1);
+    expect(instances[0].paused).toBe(false);
 
     // Calling sounds.music(true) again reuses the existing instance.
     sounds.music(true);
@@ -96,13 +113,103 @@ describe('sounds.music lazy ambience instantiation', () => {
     expect(instances[0].play).toHaveBeenCalledTimes(2);
   });
 
-  it('cancels active fades and pauses the created instance when music is disabled', async () => {
+  it('defers Audio instantiation until keydown unlock when musicWanted is true', async () => {
     const { AudioMock, instances } = createAudioMock();
+    const { win, trigger } = createWindowMock();
     vi.stubGlobal('Audio', AudioMock);
+    vi.stubGlobal('window', win);
+
+    const { sounds } = await import('../src/audio.js');
+
+    sounds.music(true);
+    expect(AudioMock).not.toHaveBeenCalled();
+
+    trigger('keydown');
+    expect(AudioMock).toHaveBeenCalledTimes(1);
+    expect(AudioMock).toHaveBeenCalledWith('/audio/ambience.ogg');
+    expect(instances[0].play).toHaveBeenCalledTimes(1);
+    expect(instances[0].paused).toBe(false);
+  });
+
+  it('creates one Audio instance at ambienceTarget when enabled after unlock', async () => {
+    const { AudioMock, instances } = createAudioMock();
+    const { win, trigger } = createWindowMock();
+    vi.stubGlobal('Audio', AudioMock);
+    vi.stubGlobal('window', win);
+
+    const { sounds, setAmbienceVolume, ambienceTargetVolume } = await import('../src/audio.js');
+
+    // Boot with music off, unlock on first gesture, then update target and enable music later.
+    sounds.music(false);
+    trigger('pointerdown');
+    setAmbienceVolume(0.26, { fadeMs: 2000 });
+    expect(ambienceTargetVolume()).toBeCloseTo(0.26, 10);
+    expect(AudioMock).not.toHaveBeenCalled();
+
+    sounds.music(true);
+    expect(AudioMock).toHaveBeenCalledTimes(1);
+    expect(AudioMock).toHaveBeenCalledWith('/audio/ambience.ogg');
+    expect(instances[0].loop).toBe(true);
+    expect(instances[0].volume).toBeCloseTo(0.26, 10);
+    expect(instances[0].play).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not construct Audio on unlock if musicOn, soundOn, or gentleMode is disabled before first gesture', async () => {
+    // Case 1: musicOn disabled before unlock
+    {
+      const { AudioMock } = createAudioMock();
+      const { win, trigger } = createWindowMock();
+      vi.stubGlobal('Audio', AudioMock);
+      vi.stubGlobal('window', win);
+
+      const { sounds } = await import('../src/audio.js');
+      sounds.music(true);
+      sounds.music(false);
+      trigger('pointerdown');
+      expect(AudioMock).not.toHaveBeenCalled();
+    }
+
+    // Case 2: soundOn disabled before unlock
+    vi.resetModules();
+    {
+      const { AudioMock } = createAudioMock();
+      const { win, trigger } = createWindowMock();
+      vi.stubGlobal('Audio', AudioMock);
+      vi.stubGlobal('window', win);
+
+      const { sounds, configure } = await import('../src/audio.js');
+      sounds.music(true);
+      configure({ soundOn: false });
+      trigger('pointerdown');
+      expect(AudioMock).not.toHaveBeenCalled();
+    }
+
+    // Case 3: gentleMode enabled before unlock
+    vi.resetModules();
+    {
+      const { AudioMock } = createAudioMock();
+      const { win, trigger } = createWindowMock();
+      vi.stubGlobal('Audio', AudioMock);
+      vi.stubGlobal('window', win);
+
+      const { sounds, configure } = await import('../src/audio.js');
+      sounds.music(true);
+      configure({ gentle: true });
+      trigger('keydown');
+      expect(AudioMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('cancels active fades and pauses the created instance when music is disabled after unlock', async () => {
+    const { AudioMock, instances } = createAudioMock();
+    const { win, trigger } = createWindowMock();
+    vi.stubGlobal('Audio', AudioMock);
+    vi.stubGlobal('window', win);
 
     const { sounds, setAmbienceVolume } = await import('../src/audio.js');
     setAmbienceVolume(0.1, { fadeMs: 0 });
     sounds.music(true);
+    trigger('pointerdown');
 
     const inst = instances[0];
     expect(inst.paused).toBe(false);
@@ -123,13 +230,16 @@ describe('sounds.music lazy ambience instantiation', () => {
     expect(inst.volume).toBeCloseTo(midVolume, 10);
   });
 
-  it('cancels active fades and pauses the created instance when Gentle Mode is enabled', async () => {
+  it('cancels active fades and pauses the created instance when Gentle Mode or soundOn is toggled after unlock', async () => {
     const { AudioMock, instances } = createAudioMock();
+    const { win, trigger } = createWindowMock();
     vi.stubGlobal('Audio', AudioMock);
+    vi.stubGlobal('window', win);
 
     const { sounds, configure, setAmbienceVolume } = await import('../src/audio.js');
     setAmbienceVolume(0.1, { fadeMs: 0 });
     sounds.music(true);
+    trigger('pointerdown');
 
     const inst = instances[0];
     setAmbienceVolume(0.34, { fadeMs: 2000 });
@@ -144,47 +254,14 @@ describe('sounds.music lazy ambience instantiation', () => {
 
     vi.advanceTimersByTime(3000);
     expect(inst.volume).toBeCloseTo(midVolume, 10);
-  });
 
-  it('retries music playback on autoplay unlock when musicWanted is true', async () => {
-    let blocked = true;
-    const instances = [];
-    const AudioMock = vi.fn(function MockAudio(src) {
-      const instance = {
-        src,
-        loop: false,
-        volume: 1,
-        paused: true,
-        play: vi.fn(() => {
-          if (blocked) return Promise.reject(new Error('Autoplay blocked'));
-          instance.paused = false;
-          return Promise.resolve();
-        }),
-        pause: vi.fn(() => {
-          instance.paused = true;
-        }),
-      };
-      instances.push(instance);
-      return instance;
-    });
-
-    const listeners = new Map();
-    vi.stubGlobal('Audio', AudioMock);
-    vi.stubGlobal('window', {
-      addEventListener: vi.fn((type, fn) => listeners.set(type, fn)),
-      removeEventListener: vi.fn((type) => listeners.delete(type)),
-    });
-
-    const { sounds } = await import('../src/audio.js');
+    // Re-enable gentle off and resume, then mute soundOn
+    configure({ gentle: false });
     sounds.music(true);
-    expect(AudioMock).toHaveBeenCalledTimes(1);
-    expect(instances[0].paused).toBe(true);
+    expect(inst.paused).toBe(false);
 
-    // User gesture unlocks autoplay and retries sounds.music(true).
-    blocked = false;
-    listeners.get('pointerdown')?.();
-    expect(AudioMock).toHaveBeenCalledTimes(1);
-    expect(instances[0].play).toHaveBeenCalledTimes(2);
-    expect(instances[0].paused).toBe(false);
+    configure({ soundOn: false });
+    expect(inst.pause).toHaveBeenCalledTimes(2);
+    expect(inst.paused).toBe(true);
   });
 });
