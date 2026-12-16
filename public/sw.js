@@ -18,6 +18,29 @@ function isRuntimeAsset(pathname) {
   );
 }
 
+function isHtmlNavigationPath(pathname) {
+  if (
+    isRuntimeAsset(pathname) ||
+    pathname.startsWith('/assets/') ||
+    pathname === '/sw.js'
+  ) {
+    return false;
+  }
+  const lastSegment = pathname.split('/').pop() || '';
+  if (lastSegment.includes('.')) {
+    return /\.(?:html?)$/i.test(lastSegment);
+  }
+  return true;
+}
+
+function isCacheableHtmlResponse(res) {
+  if (res.status !== 200 || res.type !== 'basic' || res.redirected) {
+    return false;
+  }
+  const contentType = (res.headers?.get('content-type') || '').trim().toLowerCase();
+  return /^text\/html(?:\s*;|$)/.test(contentType);
+}
+
 async function cacheShell() {
   const cache = await caches.open(SHELL_CACHE);
   await cache.addAll(SHELL);
@@ -57,8 +80,9 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin) return;
 
   if (e.request.mode === 'navigate') {
+    const isHtmlRoute = isHtmlNavigationPath(url.pathname);
     const responsePromise = fetch(e.request).then((res) => {
-      if (res.status === 200) {
+      if (isHtmlRoute && isCacheableHtmlResponse(res)) {
         const copy = res.clone();
         return caches.open(SHELL_CACHE)
           .then((cache) => cache.put('/index.html', copy))
@@ -69,6 +93,9 @@ self.addEventListener('fetch', (e) => {
     });
     e.respondWith(
       responsePromise.catch(async () => {
+        if (!isHtmlRoute) {
+          return Response.error();
+        }
         const cache = await caches.open(SHELL_CACHE);
         return (await cache.match('/index.html')) ?? Response.error();
       })
