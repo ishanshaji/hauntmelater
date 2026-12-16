@@ -225,7 +225,7 @@ function ghostBlock(b, reminders, now) {
         <span class="pg-ghost-status">Banished</span></span></div>`;
   }
   const ghost = TYPES[r.type]?.ghost ?? 'Ghost';
-  const art = Object.hasOwn(TYPES, r.type) ? ghostPortrait(r.type) : '';
+  const art = Object.hasOwn(TYPES, r.type) ? ghostPortrait(r.type, { sizes: '48px' }) : '';
   return `<div class="pg-solid pg-ghost level-${s.level}" tabindex="0" data-block="${id}" role="group"
       aria-label="Ghost block: ${title}, ${esc(s.label)}">
     <span class="portrait-frame pg-ghost-art">${art}</span>

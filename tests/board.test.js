@@ -183,7 +183,7 @@ describe('boardView', () => {
       <h2 id="board-col-summoned">Summoned <span class="board-count" aria-hidden="true">1</span>
         <span class="sr-only">, 1 card</span></h2>
       <ul class="board-list"><li class="board-card level-3" draggable="true" data-id="a&amp;&quot;1" data-col="Summoned">
-    <div class="portrait-frame"><img draggable="false" class="ghost-portrait" src="/art/study.jpg" width="520" height="520" alt="" decoding="async"></div>
+    <div class="portrait-frame"><picture><source type="image/webp" srcset="/art/study-128.webp 128w, /art/study-256.webp 256w, /art/study-520.webp 520w" sizes="48px"><img class="ghost-portrait" src="/art/study.jpg" srcset="/art/study-128.jpg 128w, /art/study-256.jpg 256w, /art/study.jpg 520w" sizes="48px" width="520" height="520" alt="" loading="lazy" decoding="async" draggable="false"></picture></div>
     <div class="board-card-body">
       <h3>Read &lt;Ch.1&gt; &amp; &quot;notes&quot; &#39;now&#39;</h3>
       <p class="meta">Phantom Scholar <span class="repeats">· <span aria-hidden="true">↻</span><span class="sr-only">Repeats</span> Weekly</span> <span class="snoozed">· Snoozed 3×</span></p>
@@ -203,7 +203,7 @@ describe('boardView', () => {
       <h2 id="board-col-haunting">Haunting <span class="board-count" aria-hidden="true">1</span>
         <span class="sr-only">, 1 card</span></h2>
       <ul class="board-list"><li class="board-card level-0" draggable="true" data-id="u1" data-col="Haunting">
-    <div class="portrait-frame"><img draggable="false" class="ghost-portrait" src="/art/unknown-spirit.jpg" width="520" height="520" alt="" decoding="async"></div>
+    <div class="portrait-frame"><img class="ghost-portrait" src="/art/unknown-spirit.jpg" width="520" height="520" alt="" loading="lazy" decoding="async" draggable="false"></div>
     <div class="board-card-body">
       <h3>Mystery</h3>
       <p class="meta">Ghost</p>

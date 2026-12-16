@@ -7,7 +7,7 @@ import {
   loadReminders, saveReminders, loadPages, savePages, loadSettings, saveSettings, clearAll, newId,
   defaultSettings, migrate,
 } from './store.js';
-import { ghostPortrait, tombstoneSvg } from './ghosts.js';
+import { ghostPortrait, heroArt, tombstoneSvg } from './ghosts.js';
 import { sounds } from './audio.js';
 import { planCue, cueVolume, STAGE_CLIPS, ambienceVolumeForLevel } from './sound.js';
 import { showReminderNotification, onNotificationOpen } from './notify.js';
@@ -607,7 +607,7 @@ function card(r, currentTime = now()) {
   const id = esc(r.id);
   const menuId = `sm-${id}`;
   return `<article class="card level-${level}" data-id="${id}">
-    <div class="portrait-frame">${ghostPortrait(r.type)}</div>
+    <div class="portrait-frame">${ghostPortrait(r.type, { sizes: '(max-width: 540px) 51px, (max-width: 1030px) 63px, 70px' })}</div>
     <div class="card-body">
       <h3>${esc(r.title)}</h3>
       <p class="meta">${t.ghost}${isRecurring(r) ? ` <span class="repeats">· <span aria-hidden="true">↻</span><span class="sr-only">Repeats</span> ${RECURRENCE_LABELS[r.recurrence]}</span>` : ''}${r.snoozeCount ? ` <span class="snoozed">· Snoozed ${r.snoozeCount}×</span>` : ''}</p>
@@ -722,7 +722,7 @@ function restoreHomeFocus(f) {
 function homeView() {
   const list = active();
   return `<section class="scene manor" aria-labelledby="view-title">
-    <img class="scene-art" src="/art/manor.jpg" alt="" fetchpriority="high">
+    ${heroArt('manor')}
     <div class="scene-copy">
       <h1 id="view-title" tabindex="-1">Haunted House</h1>
       <p>Every reminder is a ghost. The closer the deadline, the stronger the haunting.</p>
@@ -752,7 +752,7 @@ function graveyardView() {
   const list = done();
   const s = graveyardStats(reminders);
   return `<section class="scene graveyard-scene" aria-labelledby="view-title">
-    <img class="scene-art" src="/art/graveyard.jpg" alt="">
+    ${heroArt('graveyard')}
     <div class="scene-copy"><h1 id="view-title" tabindex="-1">Graveyard</h1>
       <p>Where finished reminders rest.</p></div>
   </section>
@@ -1011,7 +1011,7 @@ function sheet() {
       <fieldset><legend>Type</legend>
         <div class="types">${Object.entries(TYPES).map(([k, t]) => `
           <label class="type"><input type="radio" name="type" value="${k}" ${v.type === k ? 'checked' : ''}>
-            <span class="type-option">${ghostPortrait(k)}<span>${t.label}<small>${t.ghost}</small></span></span></label>`).join('')}</div></fieldset>
+            <span class="type-option">${ghostPortrait(k, { sizes: '38px' })}<span>${t.label}<small>${t.ghost}</small></span></span></label>`).join('')}</div></fieldset>
       <label>Recurrence
         <select name="recurrence">${RECURRENCE.map((k) => `<option value="${k}" ${recurrence === k ? 'selected' : ''}>${RECURRENCE_LABELS[k]}</option>`).join('')}</select></label>
       <label><span>Note <span class="dim">(optional)</span></span>
@@ -1061,7 +1061,7 @@ function overlay(overdue, currentTime = now()) {
   const id = esc(r.id);
   return `<div class="overlay" role="alertdialog" aria-modal="true" aria-labelledby="ov-title" aria-describedby="ov-quote">
     <div class="haunting level-3">
-      <div class="portrait-frame">${ghostPortrait(r.type)}</div>
+      <div class="portrait-frame">${ghostPortrait(r.type, { sizes: '(max-width: 540px) calc(100vw - 32px), min(50vw, 385px)' })}</div>
       <div class="haunting-copy">
         <p class="stage stage-3">Overdue · ${t.ghost}</p>
         <h2 id="ov-title">${esc(r.title)}</h2>
@@ -1082,7 +1082,7 @@ function overlay(overdue, currentTime = now()) {
 
 function onboarding() {
   return `<main class="onboard">
-    <img class="onboard-art" src="/art/threshold.jpg" alt="" fetchpriority="high">
+    ${heroArt('threshold')}
     <div class="onboard-content">
       ${brand()}
       <h1 id="ob-title">You said you’d do it later…</h1>

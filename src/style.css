@@ -52,6 +52,10 @@ body { margin: 0; background: var(--ground); color: var(--ink); font: 400 15px/1
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
+picture { display: block; }
+.gallery-art > picture, .portrait-frame > picture { width: 100%; height: 100%; }
+.type-option > picture { flex: 0 0 auto; width: 38px; height: 38px; }
+.onboard > picture { min-width: 0; min-height: 0; }
 img { display: block; max-width: 100%; }
 h1, h2, h3, p, dl, dd { margin: 0; }
 [hidden] { display: none !important; }
