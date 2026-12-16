@@ -6,7 +6,7 @@ import {
   GRID_CELLS, spawnSequence, banishScore, banishWin, banishKeyCell, banishHelpText,
 } from '../games/banish.js';
 import {
-  normalizeIncantation, typingMatches, typingSeconds, correctPrefixLength, typingScore,
+  typingMatches, typingSeconds, correctPrefixLength, typingErrorMessage, typingScore,
 } from '../games/typing.js';
 import { dealDeck, isMatch, isSolved } from '../games/memory.js';
 import { TYPES } from '../logic.js';
@@ -278,7 +278,6 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
   return new Promise((resolve) => {
     const incantation = typeof title === 'string' && title.trim() ? title
       : practice ? PRACTICE_INCANTATION : 'Begone';
-    const normalizedIncantation = normalizeIncantation(incantation);
     const duration = typingSeconds(incantation) * 1000 * (gentle ? 2 : 1);
     const totalSeconds = Math.ceil(duration / 1000);
     const cue = cueFor(gentle, sound);
@@ -291,6 +290,7 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
     let progressTimer = 0;
     let lastAnnouncedSecond = totalSeconds;
     let lastProgress = '';
+    let wasWrong = false;
 
     function stopTimers() {
       clearInterval(clockTimer);
@@ -316,8 +316,9 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
         <p class="incantation" id="typing-incantation"><span class="sr-only">Completed: </span><span class="incant-done" data-ref="done-text"></span><span class="sr-only"> Remaining: </span><span class="incant-rest" data-ref="rest-text">${escapeHtml(incantation)}</span></p>
         <label class="typing-field">
           <span class="sr-only">Type the incantation: ${escapeHtml(incantation)}</span>
-          <input type="text" data-ref="input" aria-describedby="typing-help typing-incantation" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+          <input type="text" data-ref="input" aria-describedby="typing-error typing-help typing-incantation" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
         </label>
+        <p class="err typing-error" id="typing-error" data-ref="error" hidden></p>
         <p class="sr-only" role="status" aria-live="polite" data-ref="live"></p>
         <div class="game-result" data-ref="result" hidden></div>
         <div class="game-actions">
@@ -330,8 +331,16 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
     });
 
     const input = $('input');
+    const errorEl = $('error');
     const live = $('live');
     const announce = (text) => { live.textContent = text; };
+
+    function clearError() {
+      input.setAttribute('aria-invalid', 'false');
+      input.removeAttribute('aria-errormessage');
+      errorEl.textContent = '';
+      errorEl.hidden = true;
+    }
 
     // 21.6: the correctly typed part of the displayed title, green and underlined (not color alone).
     function paint() {
@@ -339,10 +348,18 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
       $('done-text').textContent = incantation.slice(0, n);
       $('rest-text').textContent = incantation.slice(n);
       $('count').textContent = String(n);
-      // A typo: the typed text has left the incantation. Shown as a red border plus aria-invalid.
-      const wrong = !normalizedIncantation.startsWith(normalizeIncantation(input.value));
-      input.setAttribute('aria-invalid', wrong ? 'true' : 'false');
-      return n;
+      // A typo: the typed text has left the incantation. Shown as dashed border, inline text, and ARIA state.
+      const errorText = typingErrorMessage(input.value, incantation);
+      const wrong = Boolean(errorText);
+      if (wrong) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-errormessage', 'typing-error');
+        errorEl.textContent = errorText;
+        errorEl.hidden = false;
+      } else {
+        clearError();
+      }
+      return { n, wrong, errorText };
     }
 
     // Progress announcements, at most one every 1.5 seconds (screen readers, 21.6).
@@ -368,6 +385,7 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
       outcome = null;
       lastAnnouncedSecond = totalSeconds;
       lastProgress = '';
+      wasWrong = false;
       input.value = '';
       input.disabled = false;
       paint();
@@ -387,6 +405,8 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
       finished = true;
       const elapsed = performance.now() - startedAt;
       stopTimers();
+      wasWrong = false;
+      clearError();
       input.disabled = true;
       const score = won ? typingScore(incantation, elapsed) : 0;
       outcome = { result: won ? 'win' : 'loss', score };
@@ -411,9 +431,16 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
 
     input.addEventListener('input', () => {
       if (finished) return;
-      paint();
+      const { wrong, errorText } = paint();
       if (typingMatches(input.value, incantation)) { finish(true); return; }
-      scheduleProgress();
+      if (wrong && !wasWrong) {
+        clearTimeout(progressTimer);
+        announce(errorText);
+      } else if (!wrong && wasWrong && input.value.trim()) {
+        announce('Typo cleared.');
+      }
+      wasWrong = wrong;
+      if (!wrong) scheduleProgress();
     });
 
     root.addEventListener('click', (event) => {
