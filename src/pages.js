@@ -4,7 +4,7 @@
 // Page  = { id, title, icon, parentId, createdAt, updatedAt, blocks: [Block] }
 // Block = { id, kind, text, checked?, reminderId? }
 
-import { STAGE_NAMES, hauntLevel, timeStage, formatCountdown } from './logic.js';
+import { STAGE_NAMES, timeStage, formatCountdown } from './logic.js';
 
 export const BLOCK_KINDS = ['heading1', 'heading2', 'text', 'todo', 'divider', 'ghost'];
 export const PAGE_ICONS = ['👻', '🎃', '🕸️', '🦇', '💀', '🕯️', '⚰️', '🔮'];
@@ -73,11 +73,18 @@ export function convertPrefix(block) {
   return { ...block };
 }
 
+// Returns a new array of pages sorted newest `updatedAt` first, parsing each timestamp once.
+export function sortNewestFirst(pages) {
+  if (pages.length <= 1) return [...pages];
+  return pages
+    .map((page) => ({ page, ts: new Date(page.updatedAt).getTime() }))
+    .sort((a, b) => b.ts - a.ts)
+    .map((entry) => entry.page);
+}
+
 // Pages without a parent, newest updatedAt first (13.11).
 export function topLevelPages(pages) {
-  return pages
-    .filter((p) => p.parentId == null)
-    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  return sortNewestFirst(pages.filter((p) => p.parentId == null));
 }
 
 // Indexes pages into `byId` and `childrenByParent` maps in a single O(N) pass.
@@ -196,17 +203,22 @@ export const GHOST_GONE_TEXT = 'This ghost has moved on.';
 //   { kind: 'gone', text } when no reminder has the block's reminderId.
 export function ghostBlockState(block, reminders, now) {
   const id = block?.reminderId;
-  const reminder = id == null ? undefined : reminders.find((r) => r.id === id);
+  const reminder = id == null
+    ? undefined
+    : reminders instanceof Map
+      ? reminders.get(id)
+      : reminders.find((r) => r.id === id);
   if (!reminder) return { kind: 'gone', text: GHOST_GONE_TEXT };
   if (reminder.status === 'done') return { kind: 'banished', reminder };
-  const level = hauntLevel(reminder, now);
-  const stage = timeStage(reminder.dueAt, now);
+  const dueMs = typeof reminder.dueAt === 'number' ? reminder.dueAt : new Date(reminder.dueAt).getTime();
+  const stage = timeStage(dueMs, now);
+  const level = Math.min(3, stage + reminder.snoozeCount);
   return {
     kind: 'active',
     reminder,
     level,
     stage,
     label: level === 3 && stage < 3 ? 'Max haunt' : STAGE_NAMES[level],
-    countdown: formatCountdown(reminder.dueAt, now),
+    countdown: formatCountdown(dueMs, now),
   };
 }
