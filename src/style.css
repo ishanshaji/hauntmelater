@@ -321,7 +321,11 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .stage-2, .stage-3 { color: var(--danger); }
 .note { margin-top: 2px; color: var(--muted); font-size: .8125rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .actions, .snooze-menu { display: flex; flex-wrap: wrap; gap: 6px; }
-.card .snooze-menu { grid-column: 2 / -1; justify-content: flex-end; padding-top: 7px; }
+.actions .snooze-menu, .overlay-actions .snooze-menu { flex-basis: 100%; }
+.card .snooze-menu { padding-block: 2px; }
+@media (min-width: 1031px) {
+  .card:has(.snooze-menu:not([hidden])) .actions { grid-column: 2 / -1; margin-top: 7px; }
+}
 .snooze-pick { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; flex-basis: 100%; justify-content: inherit; }
 .snooze-pick label { display: grid; gap: 4px; font-size: .8125rem; font-weight: 600; }
 .snooze-pick input {
@@ -460,7 +464,7 @@ legend { margin-bottom: 4px; }
 .haunting-copy h2 { margin: 4px 0; font-size: clamp(1.55rem, 3.4vw, 2.55rem); line-height: 1.13; overflow-wrap: anywhere; }
 .whisper { margin: 8px 0; color: #e0c5bf; font-style: italic; }
 .overlay-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
-.overlay .snooze-menu { margin-top: 8px; }
+.overlay .snooze-menu { padding-block: 2px; }
 .overlay-audio {
   margin-top: 14px;
   padding-top: 8px;
@@ -495,8 +499,7 @@ legend { margin-bottom: 4px; }
   .gallery { gap: 10px; }
   .card { grid-template-columns: 63px minmax(0, 1fr) max-content; }
   .card .portrait-frame { width: 63px; }
-  .card .actions, .card .snooze-menu { grid-column: 2 / -1; margin-top: 5px; }
-  .card .snooze-menu { justify-content: flex-start; }
+  .card .actions { grid-column: 2 / -1; margin-top: 5px; }
 }
 
 @media (max-width: 775px) {
@@ -555,7 +558,7 @@ legend { margin-bottom: 4px; }
   .gallery-caption strong { font-size: .8rem; }
   .card { grid-template-columns: 51px minmax(0, 1fr) max-content; padding: 8px; gap: 0 8px; }
   .card .portrait-frame { width: 51px; }
-  .card .actions, .card .snooze-menu { grid-column: 1 / -1; margin-top: 8px; }
+  .card .actions { grid-column: 1 / -1; margin-top: 8px; }
   .actions .btn { padding-inline: 10px; font-size: .8rem; }
   .card .countdown { font-size: .8125rem; }
   .sheet { top: auto; bottom: 0; width: 100%; max-height: calc(100dvh - 12px); translate: -50% 0; padding: 15px 16px 16px; border-radius: 12px 12px 0 0; }
