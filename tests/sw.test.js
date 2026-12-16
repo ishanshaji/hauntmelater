@@ -30,20 +30,34 @@ function normalizeKey(req) {
   return u.origin === ORIGIN ? u.pathname + u.search : u.href;
 }
 
-function createMockResponse(body = '', { status = 200, headers = {}, type = 'basic', redirected = false } = {}) {
-  const headerObj = new Headers(headers);
+function toBytes(body) {
+  if (body === null || body === undefined) return new Uint8Array(0);
+  if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+  }
+  return new TextEncoder().encode(String(body));
+}
+
+function createMockResponse(body = '', { status = 200, statusText = '', headers = {}, type = 'basic', redirected = false } = {}) {
+  const bytes = toBytes(body);
+  const headerObj = headers instanceof Headers ? new Headers(headers) : new Headers(headers);
   const res = {
     status,
+    statusText,
     ok: status >= 200 && status < 300,
     type,
     redirected,
     headers: headerObj,
     body,
     async text() {
-      return String(body);
+      return new TextDecoder().decode(bytes);
+    },
+    async arrayBuffer() {
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
     clone() {
-      return createMockResponse(body, { status, headers: new Headers(headerObj), type, redirected });
+      return createMockResponse(bytes, { status, statusText, headers: new Headers(headerObj), type, redirected });
     },
   };
   return res;
@@ -53,6 +67,7 @@ function createSwEnv(fetchImpl, { swCode, filename = 'public/sw.js' } = {}) {
   const listeners = new Map();
   const stores = new Map();
   const matchCalls = [];
+  const putCalls = [];
   const addAllCalls = [];
 
   const getStore = (name) => {
@@ -77,6 +92,7 @@ function createSwEnv(fetchImpl, { swCode, filename = 'public/sw.js' } = {}) {
         return hit ? hit.clone() : undefined;
       },
       async put(req, res) {
+        putCalls.push({ cache: name, key: normalizeKey(req), status: res.status });
         if (res.status === 206) {
           throw new TypeError('Partial response (status code 206) is unsupported');
         }
@@ -128,15 +144,17 @@ function createSwEnv(fetchImpl, { swCode, filename = 'public/sw.js' } = {}) {
     },
   };
 
-  const MockResponse = {
-    error: vi.fn(() => ({ status: 0, ok: false, type: 'error' })),
-  };
+  function MockResponse(body = null, init = {}) {
+    return createMockResponse(body, init);
+  }
+  MockResponse.error = vi.fn(() => ({ status: 0, ok: false, type: 'error' }));
 
   const context = vm.createContext({
     self,
     caches,
     fetch: fetchFn,
     URL,
+    Headers,
     Response: MockResponse,
     Set,
     Promise,
@@ -161,7 +179,7 @@ function createSwEnv(fetchImpl, { swCode, filename = 'public/sw.js' } = {}) {
     return event;
   }
 
-  async function dispatchFetch(url, { method = 'GET', mode = 'cors' } = {}) {
+  async function dispatchFetch(url, { method = 'GET', mode = 'cors', headers = {} } = {}) {
     const handler = listeners.get(typeForFetch);
     expect(handler).toBeTypeOf('function');
     const waitPromises = [];
@@ -171,6 +189,7 @@ function createSwEnv(fetchImpl, { swCode, filename = 'public/sw.js' } = {}) {
       url: new URL(url, ORIGIN).href,
       method,
       mode,
+      headers: new Headers(headers),
     };
     const event = {
       request,
@@ -198,6 +217,7 @@ function createSwEnv(fetchImpl, { swCode, filename = 'public/sw.js' } = {}) {
     caches,
     stores,
     matchCalls,
+    putCalls,
     addAllCalls,
     fetchFn,
     windows,
@@ -276,7 +296,7 @@ describe('public/sw.js service worker', () => {
     expect(env.stores.get('hml-v5').has('/assets/chunk-ABC123.js')).toBe(true);
   });
 
-  it('fetch serves cached /art/* and /audio/* immediately (SWR), revalidates in background, and ignores 206 responses', async () => {
+  it('fetch serves cached /art/* immediately (SWR) and revalidates in background', async () => {
     let networkVersion = 1;
     let resolveBgFetch;
     const bgFetchPromise = new Promise((resolve) => {
@@ -285,9 +305,6 @@ describe('public/sw.js service worker', () => {
 
     const env = createSwEnv(async (req) => {
       const key = normalizeKey(req);
-      if (key === '/audio/range.mp3') {
-        return createMockResponse('partial-bytes', { status: 206 });
-      }
       if (key === '/art/manor.jpg' && networkVersion === 2) {
         return bgFetchPromise;
       }
@@ -312,19 +329,146 @@ describe('public/sw.js service worker', () => {
     await second.waitAll();
     const updated = await (await env.caches.open('hml-runtime-v5')).match('/art/manor.jpg');
     expect(await updated.text()).toBe('/art/manor.jpg:v2');
+  });
 
-    // Audio 200 response caches normally
-    const audioFull = await env.dispatchFetch('/audio/ghost-moan.mp3');
-    await audioFull.waitAll();
-    expect(audioFull.response.status).toBe(200);
-    expect(env.stores.get('hml-runtime-v5').has('/audio/ghost-moan.mp3')).toBe(true);
+  it('fetch caches full 200 /audio/* response in hml-runtime-v5 on Range miss and serves 206 slices online and offline with zero repeat fetches', async () => {
+    let online = true;
+    const audioPayload = '0123456789abcdefghij'; // 20 bytes
+    const env = createSwEnv(async (req) => {
+      if (!online) throw new Error('offline');
+      // SW must fetch url.href without forwarding the Range header.
+      expect(typeof req).toBe('string');
+      return createMockResponse(audioPayload, {
+        status: 200,
+        headers: { 'Content-Type': 'audio/ogg' },
+      });
+    });
 
-    // Audio 206 Partial Content response plays normally and is NOT written to Cache Storage
-    const audioRange = await env.dispatchFetch('/audio/range.mp3');
-    await audioRange.waitAll();
-    expect(audioRange.response.status).toBe(206);
-    expect(await audioRange.response.text()).toBe('partial-bytes');
-    expect(env.stores.get('hml-runtime-v5').has('/audio/range.mp3')).toBe(false);
+    // 1. Cache miss with open-ended Range: bytes=0-
+    const first = await env.dispatchFetch('/audio/ambience.ogg', {
+      headers: { Range: 'bytes=0-' },
+    });
+    expect(first.responded).toBe(true);
+    expect(env.fetchFn).toHaveBeenCalledTimes(1);
+    expect(env.fetchFn).toHaveBeenCalledWith(`${ORIGIN}/audio/ambience.ogg`);
+    expect(first.response.status).toBe(206);
+    expect(first.response.headers.get('content-range')).toBe('bytes 0-19/20');
+    expect(first.response.headers.get('content-length')).toBe('20');
+    expect(first.response.headers.get('accept-ranges')).toBe('bytes');
+    expect(first.response.headers.get('content-type')).toBe('audio/ogg');
+    expect(await first.response.text()).toBe(audioPayload);
+
+    // Full 200 response is stored in hml-runtime-v5; cache.put() was never called with 206.
+    expect(env.stores.get('hml-runtime-v5').has('/audio/ambience.ogg')).toBe(true);
+    expect(env.putCalls).toEqual([
+      { cache: 'hml-runtime-v5', key: '/audio/ambience.ogg', status: 200 },
+    ]);
+    expect(env.matchCalls).toContainEqual({
+      cache: 'hml-runtime-v5',
+      key: '/audio/ambience.ogg',
+      opts: { ignoreVary: true },
+    });
+
+    // 2. Cache hit online with closed Range: bytes=4-9 -> zero repeat network fetches
+    const sliceHit = await env.dispatchFetch('/audio/ambience.ogg', {
+      headers: { Range: 'bytes=4-9' },
+    });
+    expect(env.fetchFn).toHaveBeenCalledTimes(1);
+    expect(sliceHit.response.status).toBe(206);
+    expect(sliceHit.response.headers.get('content-range')).toBe('bytes 4-9/20');
+    expect(sliceHit.response.headers.get('content-length')).toBe('6');
+    expect(sliceHit.response.headers.get('accept-ranges')).toBe('bytes');
+    expect(sliceHit.response.headers.get('content-type')).toBe('audio/ogg');
+    expect(await sliceHit.response.text()).toBe('456789');
+
+    // 3. Cache hit offline with suffix Range: bytes=-5 -> zero network fetches
+    online = false;
+    const offlineSlice = await env.dispatchFetch('/audio/ambience.ogg', {
+      headers: { Range: 'bytes=-5' },
+    });
+    expect(env.fetchFn).toHaveBeenCalledTimes(1);
+    expect(offlineSlice.response.status).toBe(206);
+    expect(offlineSlice.response.headers.get('content-range')).toBe('bytes 15-19/20');
+    expect(offlineSlice.response.headers.get('content-length')).toBe('5');
+    expect(await offlineSlice.response.text()).toBe('fghij');
+
+    // 4. Cache hit offline without Range header returns full 200 response
+    const offlineFull = await env.dispatchFetch('/audio/ambience.ogg');
+    expect(env.fetchFn).toHaveBeenCalledTimes(1);
+    expect(offlineFull.response.status).toBe(200);
+    expect(await offlineFull.response.text()).toBe(audioPayload);
+  });
+
+  it('fetch returns 416 Range Not Satisfiable for out-of-bounds or invalid /audio/* byte ranges', async () => {
+    const audioPayload = '0123456789'; // 10 bytes
+    const env = createSwEnv(async () => createMockResponse(audioPayload, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    }));
+
+    // Out-of-bounds start (start >= total)
+    const oob = await env.dispatchFetch('/audio/ghost-moan.mp3', {
+      headers: { Range: 'bytes=10-15' },
+    });
+    expect(oob.response.status).toBe(416);
+    expect(oob.response.headers.get('content-range')).toBe('bytes */10');
+
+    // Inverted range (end < start)
+    const inverted = await env.dispatchFetch('/audio/ghost-moan.mp3', {
+      headers: { Range: 'bytes=8-3' },
+    });
+    expect(inverted.response.status).toBe(416);
+    expect(inverted.response.headers.get('content-range')).toBe('bytes */10');
+
+    // Malformed range
+    const malformed = await env.dispatchFetch('/audio/ghost-moan.mp3', {
+      headers: { Range: 'bytes=-' },
+    });
+    expect(malformed.response.status).toBe(416);
+    expect(malformed.response.headers.get('content-range')).toBe('bytes */10');
+
+    // Range with end beyond total clamps to total - 1
+    const clamped = await env.dispatchFetch('/audio/ghost-moan.mp3', {
+      headers: { Range: 'bytes=7-999' },
+    });
+    expect(clamped.response.status).toBe(206);
+    expect(clamped.response.headers.get('content-range')).toBe('bytes 7-9/10');
+    expect(clamped.response.headers.get('content-length')).toBe('3');
+    expect(await clamped.response.text()).toBe('789');
+  });
+
+  it('fetch passes through non-200 /audio/* network responses without calling cache.put() and returns Response.error() offline when uncached', async () => {
+    let online = true;
+    const env = createSwEnv(async (req) => {
+      if (!online) throw new Error('offline');
+      const key = normalizeKey(req);
+      if (key === '/audio/range.mp3') {
+        return createMockResponse('partial-bytes', { status: 206 });
+      }
+      return createMockResponse('not-found', { status: 404 });
+    });
+
+    // Non-200 (206) response passes through without cache.put()
+    const audio206 = await env.dispatchFetch('/audio/range.mp3', {
+      headers: { Range: 'bytes=0-' },
+    });
+    expect(audio206.response.status).toBe(206);
+    expect(await audio206.response.text()).toBe('partial-bytes');
+    expect(env.putCalls).toEqual([]);
+    expect(env.stores.get('hml-runtime-v5')?.has('/audio/range.mp3') ?? false).toBe(false);
+
+    // Non-200 (404) response passes through without cache.put()
+    const audio404 = await env.dispatchFetch('/audio/missing.mp3');
+    expect(audio404.response.status).toBe(404);
+    expect(env.putCalls).toEqual([]);
+
+    // Offline on uncached audio returns Response.error()
+    online = false;
+    const offlineMiss = await env.dispatchFetch('/audio/uncached.ogg', {
+      headers: { Range: 'bytes=0-' },
+    });
+    expect(env.MockResponse.error).toHaveBeenCalledTimes(1);
+    expect(offlineMiss.response.type).toBe('error');
   });
 
   it('fetch runs network-first for navigate requests, updates cached /index.html on 200, and falls back offline', async () => {
