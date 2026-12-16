@@ -453,7 +453,8 @@ describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
     const settingSwitchBlock = mainSource.slice(settingSwitchStart, settingSwitchEnd);
     expect(settingSwitchBlock).toContain('role="switch"');
     expect(settingSwitchBlock).toContain('data-setting="${key}"');
-    expect(settingSwitchBlock).toContain('reduceMotionMQ?.matches ? \'disabled\' : \'\'');
+    expect(settingSwitchBlock).toContain('isGentle && reduceMotionMQ?.matches');
+    expect(settingSwitchBlock).toContain("${disabled ? 'disabled' : ''}");
 
     // Keeps .app-frame inert when #overlay-root has content and initial focus on Exorcise
     expect(mainSource).toContain('appFrameEl.inert = Boolean(editingId || importChoice || overlayRootEl?.firstElementChild);');
