@@ -440,6 +440,18 @@ legend { margin-bottom: 4px; }
 }
 .haunting .portrait-frame { aspect-ratio: 1; border-radius: 0; }
 .haunting-copy { padding: clamp(16px, 4vw, 36px); }
+.overlay-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.overlay-gentle {
+  min-height: var(--target-min);
+  color: var(--ink);
+  white-space: nowrap;
+}
 .haunting-copy h2 { margin: 4px 0; font-size: clamp(1.55rem, 3.4vw, 2.55rem); line-height: 1.13; overflow-wrap: anywhere; }
 .whisper { margin: 8px 0; color: #e0c5bf; font-style: italic; }
 .overlay-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
