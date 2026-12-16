@@ -5,11 +5,11 @@ const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/icon.svg',
   '/icon-180.png', '/icon-192.png', '/icon-512.png',
 ];
+const PRECACHE_ASSETS = [];
 
 function isRuntimeAsset(pathname) {
   return (
     pathname.startsWith('/art/') ||
-    pathname.startsWith('/audio/') ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/icon.svg' ||
     pathname === '/icon-180.png' ||
@@ -18,8 +18,124 @@ function isRuntimeAsset(pathname) {
   );
 }
 
+async function buildRangeResponse(fullRes, rangeHeader) {
+  const buf = await fullRes.arrayBuffer();
+  const total = buf.byteLength;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || (!match[1] && !match[2])) {
+    return new Response(null, {
+      status: 416,
+      statusText: 'Range Not Satisfiable',
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0 || total === 0) {
+      return new Response(null, {
+        status: 416,
+        statusText: 'Range Not Satisfiable',
+        headers: { 'Content-Range': `bytes */${total}` },
+      });
+    }
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+  }
+
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= total || end < start) {
+    return new Response(null, {
+      status: 416,
+      statusText: 'Range Not Satisfiable',
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+
+  const slice = buf.slice(start, end + 1);
+  const headers = {
+    'Content-Range': `bytes ${start}-${end}/${total}`,
+    'Content-Length': String(slice.byteLength),
+    'Accept-Ranges': 'bytes',
+  };
+  const contentType = fullRes.headers?.get?.('content-type');
+  if (contentType) {
+    headers['Content-Type'] = contentType;
+  }
+  return new Response(slice, {
+    status: 206,
+    statusText: 'Partial Content',
+    headers,
+  });
+}
+
+async function handleAudioRequest(request, url) {
+  const runtimeCache = await caches.open(RUNTIME_CACHE);
+  let fullRes = await runtimeCache.match(url.pathname, { ignoreVary: true });
+  if (!fullRes) {
+    try {
+      const networkRes = await fetch(url.href);
+      if (networkRes.status !== 200) {
+        return networkRes;
+      }
+      await runtimeCache.put(url.pathname, networkRes.clone()).catch(() => {});
+      fullRes = networkRes;
+    } catch {
+      return Response.error();
+    }
+  }
+  const rangeHeader = request.headers?.get?.('range');
+  if (rangeHeader) {
+    return buildRangeResponse(fullRes, rangeHeader);
+  }
+  return fullRes;
+}
+
+function isHtmlNavigationPath(pathname) {
+  if (
+    isRuntimeAsset(pathname) ||
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/audio/') ||
+    pathname === '/sw.js'
+  ) {
+    return false;
+  }
+  const lastSegment = pathname.split('/').pop() || '';
+  if (lastSegment.includes('.')) {
+    return /\.(?:html?)$/i.test(lastSegment);
+  }
+  return true;
+}
+
+function isCacheableHtmlResponse(res) {
+  if (res.status !== 200 || res.type !== 'basic' || res.redirected) {
+    return false;
+  }
+  const contentType = (res.headers?.get('content-type') || '').trim().toLowerCase();
+  return /^text\/html(?:\s*;|$)/.test(contentType);
+}
+
 async function cacheShell() {
   const cache = await caches.open(SHELL_CACHE);
+  if (PRECACHE_ASSETS.length > 0) {
+    const urls = [
+      ...new Set([
+        ...SHELL.filter((url) => url !== '/'),
+        ...PRECACHE_ASSETS,
+      ]),
+    ];
+    await cache.addAll(urls);
+    const indexRes = await cache.match('/index.html');
+    if (indexRes) {
+      await cache.put('/', indexRes.clone());
+    }
+    await self.skipWaiting();
+    return;
+  }
   await cache.addAll(SHELL);
   const index = await cache.match('/index.html');
   const html = await index.text();
@@ -43,12 +159,29 @@ async function cacheShell() {
   await self.skipWaiting();
 }
 
+async function pruneStaleAssets() {
+  if (PRECACHE_ASSETS.length === 0) return;
+  const validAssets = new Set(PRECACHE_ASSETS);
+  const cache = await caches.open(SHELL_CACHE);
+  const requests = await cache.keys();
+  await Promise.all(
+    requests
+      .filter((req) => {
+        const rawUrl = typeof req === 'string' ? req : req.url;
+        const { pathname } = new URL(rawUrl, self.location.origin);
+        return pathname.startsWith('/assets/') && !validAssets.has(pathname);
+      })
+      .map((req) => cache.delete(req))
+  );
+}
+
 self.addEventListener('install', (e) => {
   e.waitUntil(cacheShell());
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
     .then((keys) => Promise.all(keys.filter((key) => key.startsWith('hml-') && !ACTIVE_CACHES.has(key)).map((key) => caches.delete(key))))
+    .then(() => pruneStaleAssets())
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
@@ -57,8 +190,9 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin) return;
 
   if (e.request.mode === 'navigate') {
+    const isHtmlRoute = isHtmlNavigationPath(url.pathname);
     const responsePromise = fetch(e.request).then((res) => {
-      if (res.status === 200) {
+      if (isHtmlRoute && isCacheableHtmlResponse(res)) {
         const copy = res.clone();
         return caches.open(SHELL_CACHE)
           .then((cache) => cache.put('/index.html', copy))
@@ -69,6 +203,9 @@ self.addEventListener('fetch', (e) => {
     });
     e.respondWith(
       responsePromise.catch(async () => {
+        if (!isHtmlRoute) {
+          return Response.error();
+        }
         const cache = await caches.open(SHELL_CACHE);
         return (await cache.match('/index.html')) ?? Response.error();
       })
@@ -92,6 +229,11 @@ self.addEventListener('fetch', (e) => {
         }
       })
     );
+    return;
+  }
+
+  if (url.pathname.startsWith('/audio/')) {
+    e.respondWith(handleAudioRequest(e.request, url));
     return;
   }
 

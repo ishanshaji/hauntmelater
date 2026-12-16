@@ -13,6 +13,7 @@ export const VISIBLE_PER_DAY = 3;
 
 const monthLabel = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const weekdayShort = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
+const dayShort = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const dayLong = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 const timeShort = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 
@@ -52,9 +53,10 @@ function renderDayCell({ d, items, tombs, todayKey, month, expandedDay, resolved
     canSummon ? 'summon ghost' : '',
   ].filter(Boolean).join(', ');
 
+  const shortDate = `<span class="cal-date-full" aria-hidden="true">${esc(dayShort.format(d))}</span>`;
   const dateControl = canSummon
-    ? `<button type="button" class="cal-date" data-action="cal-day" data-day="${key}" tabindex="${tabIndex}">${d.getDate()}${srOnly(`, ${dateDetails}`)}</button>`
-    : `<span class="cal-date"${focusableCell && isActive ? ' tabindex="0"' : ''}>${d.getDate()}${srOnly(`, ${dateDetails}`)}</span>`;
+    ? `<button type="button" class="cal-date" data-action="cal-day" data-day="${key}" tabindex="${tabIndex}">${d.getDate()}${srOnly(`, ${dateDetails}`)}${shortDate}</button>`
+    : `<span class="cal-date"${focusableCell && isActive ? ' tabindex="0"' : ''}>${d.getDate()}${srOnly(`, ${dateDetails}`)}${shortDate}</span>`;
 
   const more = hidden > 0
     ? `<button type="button" class="cal-more" data-action="cal-more" data-day="${key}" tabindex="${tabIndex}" aria-expanded="false"

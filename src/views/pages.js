@@ -10,7 +10,7 @@
 
 import '../styles/pages.css';
 import {
-  PAGE_ICONS, indexPages, descendantsFromIndex, breadcrumbFromMap, ghostBlockState,
+  PAGE_ICONS, indexPages, descendantsFromIndex, breadcrumbFromMap, ghostBlockState, sortNewestFirst,
   newPage, insertBlockAfter, deleteBlock, moveBlock, convertPrefix, descendants, DEFAULT_PAGE_TITLE,
   breadcrumb, canMovePage, movePage, toGhostBlock,
 } from '../pages.js';
@@ -38,34 +38,46 @@ const KIND_LABELS = {
 
 const edited = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
-const newestFirst = (a, b) => new Date(b.updatedAt) - new Date(a.updatedAt);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** Children of `id` from the index, newest first. */
 const sortedChildren = (childrenByParent, id) => {
   const kids = childrenByParent.get(id);
-  return kids ? [...kids].sort(newestFirst) : [];
+  return kids ? sortNewestFirst(kids) : [];
 };
+
+/** Count children of `id` not yet in `seen` without cloning or sorting. */
+function countUnseenChildren(childrenByParent, id, seen) {
+  const kids = childrenByParent.get(id);
+  if (!kids) return 0;
+  let n = 0;
+  for (const c of kids) {
+    if (!seen.has(c.id)) n++;
+  }
+  return n;
+}
 
 /**
  * Pages shown at the top of the tree (14.2): no parent, newest first. A page whose parent is
  * missing from stored data also shows here, so it never becomes unreachable.
  */
 function rootPages(pages, byId) {
-  return pages.filter((p) => p.parentId == null || !byId.has(p.parentId)).sort(newestFirst);
+  return sortNewestFirst(pages.filter((p) => p.parentId == null || !byId.has(p.parentId)));
 }
 
 /** One tree row plus, when expanded, its children. `seen` stops a cycle in stored data from looping. */
 function treeItem(childrenByParent, p, expanded, seen) {
   seen.add(p.id);
-  const kids = sortedChildren(childrenByParent, p.id).filter((c) => !seen.has(c.id));
+  const isExpanded = expanded.has(p.id);
+  const kids = isExpanded ? sortedChildren(childrenByParent, p.id).filter((c) => !seen.has(c.id)) : null;
+  const childCount = isExpanded ? kids.length : countUnseenChildren(childrenByParent, p.id, seen);
   const count = p.blocks?.length ?? 0;
   const when = new Date(p.updatedAt);
   const id = esc(p.id);
-  const open = kids.length > 0 && expanded.has(p.id);
-  const toggle = kids.length
+  const open = isExpanded && childCount > 0;
+  const toggle = childCount
     ? `<button type="button" class="pg-toggle" data-action="pg-toggle" data-page="${id}" aria-expanded="${open}"
-        aria-controls="pg-sub-${id}" aria-label="${open ? 'Hide' : 'Show'} ${plural(kids.length, 'sub-page', 'sub-pages')} of ${esc(p.title)}"><span aria-hidden="true">▸</span></button>`
+        aria-controls="pg-sub-${id}" aria-label="${open ? 'Hide' : 'Show'} ${plural(childCount, 'sub-page', 'sub-pages')} of ${esc(p.title)}"><span aria-hidden="true">▸</span></button>`
     : '<span class="pg-toggle-space" aria-hidden="true"></span>';
   const sub = open
     ? `<ul class="pg-list pg-sublist" id="pg-sub-${id}">${kids.map((c) => treeItem(childrenByParent, c, expanded, seen)).join('')}</ul>`
@@ -73,7 +85,7 @@ function treeItem(childrenByParent, p, expanded, seen) {
   return `<li><div class="pg-row">${toggle}<button type="button" class="pg-item" data-action="pg-open" data-page="${id}">
       <span class="pg-item-icon" aria-hidden="true">${esc(p.icon)}</span>
       <span class="pg-item-copy"><strong>${esc(p.title)}</strong>
-        <span class="meta">${Number.isFinite(when.getTime()) ? `Edited ${esc(edited.format(when))} · ` : ''}${plural(count, 'block', 'blocks')}${kids.length ? ` · ${plural(kids.length, 'sub-page', 'sub-pages')}` : ''}</span></span>
+        <span class="meta">${Number.isFinite(when.getTime()) ? `Edited ${esc(edited.format(when))} · ` : ''}${plural(count, 'block', 'blocks')}${childCount ? ` · ${plural(childCount, 'sub-page', 'sub-pages')}` : ''}</span></span>
       <span class="gallery-arrow" aria-hidden="true">→</span></button></div>${sub}</li>`;
 }
 
@@ -91,13 +103,15 @@ export function pageTreeSublist(pages, id, expanded = new Set()) {
     seen.add(cur.id);
     cur = cur.parentId == null ? undefined : byId.get(cur.parentId);
   }
-  const kids = sortedChildren(childrenByParent, page.id).filter((c) => !seen.has(c.id));
-  const open = kids.length > 0 && expanded.has(page.id);
+  const isExpanded = expanded.has(page.id);
+  const kids = isExpanded ? sortedChildren(childrenByParent, page.id).filter((c) => !seen.has(c.id)) : null;
+  const childCount = isExpanded ? kids.length : countUnseenChildren(childrenByParent, page.id, seen);
+  const open = isExpanded && childCount > 0;
   const escapedId = esc(page.id);
   return {
-    count: kids.length,
+    count: childCount,
     open,
-    ariaLabel: `${open ? 'Hide' : 'Show'} ${plural(kids.length, 'sub-page', 'sub-pages')} of ${page.title}`,
+    ariaLabel: `${open ? 'Hide' : 'Show'} ${plural(childCount, 'sub-page', 'sub-pages')} of ${page.title}`,
     html: open
       ? `<ul class="pg-list pg-sublist" id="pg-sub-${escapedId}">${kids.map((c) => treeItem(childrenByParent, c, expanded, seen)).join('')}</ul>`
       : '',
@@ -209,9 +223,9 @@ function blockControls(b) {
  * "Banished" row once it is Exorcised; plain text when the reminder no longer exists.
  * The countdown carries data-due so the app tick keeps it current without a re-render.
  */
-function ghostBlock(b, reminders, now) {
+function ghostBlock(b, remindersById, now) {
   const id = esc(b.id);
-  const s = ghostBlockState(b, reminders, now);
+  const s = ghostBlockState(b, remindersById, now);
   if (s.kind === 'gone') {
     return `<div class="pg-solid pg-ghost is-gone" tabindex="0" data-block="${id}" role="group" aria-label="Ghost block">
       ${b.text ? `<span class="pg-ghost-old">${esc(b.text)}</span> ` : ''}<span class="pg-ghost-gone">${esc(s.text)}</span></div>`;
@@ -246,12 +260,12 @@ export function renderEditableBlock(b, kind, only) {
   return editable;
 }
 
-function blockBody(b, only, reminders, now) {
+function blockBody(b, only, remindersById, now) {
   const id = esc(b.id);
   if (b.kind === 'divider') {
     return `<div class="pg-solid pg-divider" tabindex="0" data-block="${id}" role="group" aria-label="Divider block"><hr></div>`;
   }
-  if (b.kind === 'ghost') return ghostBlock(b, reminders, now);
+  if (b.kind === 'ghost') return ghostBlock(b, remindersById, now);
   const kind = KIND_LABELS[b.kind] ? b.kind : 'text';
   const check = kind === 'todo'
     ? `<label class="pg-check-target"><span id="pg-check-label-${id}" class="sr-only">Mark task done:</span><input type="checkbox" class="pg-check" data-block="${id}" ${b.checked ? 'checked' : ''} aria-labelledby="pg-check-label-${id} pg-text-${id}"></label>`
@@ -263,6 +277,17 @@ function pageEditor(pages, page, reminders, now) {
   const { byId, childrenByParent } = indexPages(pages);
   const blocks = page.blocks ?? [];
   const only = blocks.length === 1;
+  let remindersById = null;
+  if (blocks.some((b) => b.kind === 'ghost')) {
+    if (reminders instanceof Map) {
+      remindersById = reminders;
+    } else {
+      remindersById = new Map();
+      for (const r of reminders) {
+        if (!remindersById.has(r.id)) remindersById.set(r.id, r);
+      }
+    }
+  }
   return `<div class="pages pg-editor" data-page="${esc(page.id)}">
     <div class="pg-bar">
       <button type="button" class="btn small ghosty" data-action="pg-back"><span aria-hidden="true">←</span> All pages</button>
@@ -286,7 +311,7 @@ function pageEditor(pages, page, reminders, now) {
     </fieldset>
     <div class="pg-blocks" aria-label="Page blocks" role="group">
       ${blocks.map((b) => `<div class="pg-block kind-${esc(b.kind)}${b.checked ? ' is-checked' : ''}" data-block-id="${esc(b.id)}">
-        <div class="pg-body">${blockBody(b, only, reminders, now)}</div>${blockControls(b)}</div>`).join('')}
+        <div class="pg-body">${blockBody(b, only, remindersById, now)}</div>${blockControls(b)}</div>`).join('')}
     </div>
     <button type="button" class="btn small ghosty pg-add" data-action="pg-add-block"><span class="plus" aria-hidden="true">+</span> Add block</button>
     <p class="pg-hint meta">Enter adds a block, Backspace on an empty block removes it, Alt+↑/↓ moves it.</p>

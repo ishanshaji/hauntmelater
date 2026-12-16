@@ -50,21 +50,38 @@ const GHOST_NAMES = Object.assign(
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const colId = (col) => `board-col-${col.toLowerCase()}`;
 
-/** The Move to menu: every column except the card's own (15.5). Banished runs the Exorcise flow (15.4). */
-function moveMenu(id, title, col, open) {
-  const menuId = `bm-${id}`;
+/** Renders the `.board-menu` panel markup for a single active card (15.5). */
+function moveMenuPanelHtml(id, title, col, open) {
   const targets = TARGET_COLUMNS[col];
+  if (!targets || col === 'Banished') return '';
+  const menuId = `bm-${id}`;
   let buttons = '';
   for (let i = 0; i < targets.length; i++) {
     const { to, cls, label } = targets[i];
     buttons += `<button type="button" class="btn small${cls}"
         data-action="board-move" data-id="${id}" data-to="${to}">${label}</button>`;
   }
-  return `<button type="button" class="btn small board-move-btn" data-action="board-menu" data-id="${id}"
-      aria-expanded="${open}" aria-controls="${menuId}">Move to<span class="sr-only">, ${title}</span></button>
-    <div class="board-menu" id="${menuId}" role="group" aria-label="Move ${title} to" ${open ? '' : 'hidden'}>
+  return `<div class="board-menu" id="${menuId}" role="group" aria-label="Move ${title} to" ${open ? '' : 'hidden'}>
       ${buttons}
     </div>`;
+}
+
+/** Exported helper for lazily mounting a card's `.board-menu` panel on demand. */
+export function moveMenuPanel(reminder, col, open = false) {
+  if (!reminder) return '';
+  return moveMenuPanelHtml(esc(reminder.id), esc(reminder.title), col, open);
+}
+
+/** The Move to menu: every column except the card's own (15.5). Banished runs the Exorcise flow (15.4). */
+function moveMenu(id, title, col, open) {
+  if (!open) {
+    return `<button type="button" class="btn small board-move-btn" data-action="board-menu" data-id="${id}"
+      aria-expanded="false">Move to<span class="sr-only">, ${title}</span></button>`;
+  }
+  const menuId = `bm-${id}`;
+  return `<button type="button" class="btn small board-move-btn" data-action="board-menu" data-id="${id}"
+      aria-expanded="true" aria-controls="${menuId}">Move to<span class="sr-only">, ${title}</span></button>
+    ${moveMenuPanelHtml(id, title, col, true)}`;
 }
 
 function activeCard(r, dueMs, col, currentTime, openMenu) {
@@ -237,8 +254,29 @@ export function createBoardController(ctx) {
         app.querySelectorAll('[data-action="board-menu"][aria-expanded="true"]').forEach((button) => {
           toggleDisclosure(button, { open: false, root: app });
         });
-        boardMenuId = opening ? id : null;
-        if (opening) toggleDisclosure(el, { open: true, root: app });
+        if (!opening) {
+          boardMenuId = null;
+          return true;
+        }
+        const menuId = `bm-${id}`;
+        let panel = document.getElementById(menuId);
+        if (!panel) {
+          const r = ctx.getReminders().find((x) => x.id === id && x.status === 'active');
+          const col = r ? columnOf(r, ctx.now()) : null;
+          if (!r || !col || col === 'Banished') {
+            boardMenuId = null;
+            return true;
+          }
+          el.insertAdjacentHTML('afterend', moveMenuPanel(r, col, false));
+          panel = document.getElementById(menuId);
+        }
+        if (!panel) {
+          boardMenuId = null;
+          return true;
+        }
+        el.setAttribute('aria-controls', menuId);
+        boardMenuId = id;
+        toggleDisclosure(el, { open: true, root: app });
         return true;
       }
       case 'board-move':
