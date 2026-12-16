@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   FOCUSABLE_SELECTOR,
   getFocusableElements,
@@ -507,5 +509,142 @@ describe('toggleDisclosure and closeActiveDisclosureOnEscape', () => {
     expect(openState.panel.hidden).toBe(true);
     expect(hauntLaterBtn.getAttribute('aria-expanded')).toBe('false');
     expect(doc.activeElement).toBe(hauntLaterBtn);
+  });
+});
+
+describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
+  const mainSource = readFileSync(resolve(process.cwd(), 'src/main.js'), 'utf8');
+  const styleSource = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8');
+
+  it('renders the shared gentleMode switch in overlay() while keeping .app-frame inert and initial focus on Exorcise', () => {
+    const overlayStart = mainSource.indexOf('function overlay(');
+    const overlayEnd = mainSource.indexOf('function onboarding(');
+    const overlayBlock = mainSource.slice(overlayStart, overlayEnd);
+
+    expect(overlayBlock).toContain('role="alertdialog"');
+    expect(overlayBlock).toContain('aria-modal="true"');
+    expect(overlayBlock).toContain('<div class="overlay-head">');
+    expect(overlayBlock).toContain('<label class="quick-gentle overlay-gentle"><span>Gentle mode</span>${settingSwitch(\'gentleMode\')}</label>');
+
+    const settingSwitchStart = mainSource.indexOf('function settingSwitch(');
+    const settingSwitchEnd = mainSource.indexOf('function settingsView(');
+    const settingSwitchBlock = mainSource.slice(settingSwitchStart, settingSwitchEnd);
+    expect(settingSwitchBlock).toContain('role="switch"');
+    expect(settingSwitchBlock).toContain('data-setting="${key}"');
+    expect(settingSwitchBlock).toContain('isGentle && reduceMotionMQ?.matches');
+    expect(settingSwitchBlock).toContain("${disabled ? 'disabled' : ''}");
+
+    // Keeps .app-frame inert when #overlay-root has content and initial focus on Exorcise
+    expect(mainSource).toContain('appFrameEl.inert = Boolean(editingId || importChoice || overlayRootEl?.firstElementChild);');
+    expect(mainSource).toContain("overlayRootEl.querySelector('.overlay [data-action=exorcise]')?.focus()");
+
+    // Ensures overlay header styles and gentle-mode motion stop rule remain present
+    expect(styleSource).toContain('.overlay-head');
+    expect(styleSource).toContain('.overlay-gentle');
+    expect(styleSource).toContain(':root[data-gentle="1"] :is(.ghost-portrait, .portrait-frame, .exorcising) { animation: none !important; }');
+  });
+
+  it('includes the Gentle mode switch in modal focus trapping when OS reduced motion is off while .app-frame is inert', () => {
+    const { doc, makeEl } = createMockDom();
+    const topbarSwitch = makeEl('input', {
+      type: 'checkbox',
+      role: 'switch',
+      'data-setting': 'gentleMode',
+    });
+    const appFrame = makeEl('div', { class: 'app-frame', inert: true }, [topbarSwitch]);
+
+    const overlaySwitch = makeEl('input', {
+      type: 'checkbox',
+      role: 'switch',
+      'data-setting': 'gentleMode',
+      checked: false,
+      disabled: false,
+    });
+    const exorciseBtn = makeEl('button', { 'data-action': 'exorcise' });
+    const snoozeBtn = makeEl('button', { 'data-action': 'snooze-menu' });
+    const bargainBtn = makeEl('button', { 'data-action': 'bargain' });
+    const hideBtn = makeEl('button', { 'data-action': 'hide-overlay' });
+
+    const overlayDialog = makeEl(
+      'div',
+      { class: 'overlay', role: 'alertdialog', 'aria-modal': 'true' },
+      [
+        makeEl('div', { class: 'overlay-head' }, [
+          makeEl('label', { class: 'quick-gentle overlay-gentle' }, [overlaySwitch]),
+        ]),
+        makeEl('div', { class: 'overlay-actions' }, [exorciseBtn, snoozeBtn, bargainBtn, hideBtn]),
+      ],
+    );
+    const app = makeEl('div', { id: 'app' }, [appFrame, overlayDialog]);
+
+    // .app-frame stays inert so its topbar switch is excluded from focusable elements
+    expect(appFrame.inert).toBe(true);
+    expect(getFocusableElements(app)).toEqual([
+      overlaySwitch,
+      exorciseBtn,
+      snoozeBtn,
+      bargainBtn,
+      hideBtn,
+    ]);
+    expect(getFocusableElements(overlayDialog)).toEqual([
+      overlaySwitch,
+      exorciseBtn,
+      snoozeBtn,
+      bargainBtn,
+      hideBtn,
+    ]);
+
+    // Tab from last overlay action wraps to the Gentle mode switch
+    doc.activeElement = hideBtn;
+    const tabFromLast = makeKeyEvent('Tab');
+    expect(trapFocusKeydown(tabFromLast, overlayDialog)).toBe(true);
+    expect(tabFromLast.defaultPrevented).toBe(true);
+    expect(doc.activeElement).toBe(overlaySwitch);
+
+    // Shift+Tab from the Gentle mode switch wraps to Hide for 5 minutes
+    const shiftTabFromFirst = makeKeyEvent('Tab', { shiftKey: true });
+    expect(trapFocusKeydown(shiftTabFromFirst, overlayDialog)).toBe(true);
+    expect(shiftTabFromFirst.defaultPrevented).toBe(true);
+    expect(doc.activeElement).toBe(hideBtn);
+
+    // Shift+Tab from initial focus (Exorcise) lets the browser move to the Gentle mode switch
+    doc.activeElement = exorciseBtn;
+    const shiftTabFromExorcise = makeKeyEvent('Tab', { shiftKey: true });
+    expect(trapFocusKeydown(shiftTabFromExorcise, overlayDialog)).toBe(false);
+    expect(shiftTabFromExorcise.defaultPrevented).toBe(false);
+  });
+
+  it('skips the disabled Gentle mode switch when prefers-reduced-motion: reduce matches', () => {
+    const { doc, makeEl } = createMockDom();
+    const overlaySwitch = makeEl('input', {
+      type: 'checkbox',
+      role: 'switch',
+      'data-setting': 'gentleMode',
+      checked: true,
+      disabled: true,
+    });
+    const exorciseBtn = makeEl('button', { 'data-action': 'exorcise' });
+    const hideBtn = makeEl('button', { 'data-action': 'hide-overlay' });
+
+    const overlayDialog = makeEl(
+      'div',
+      { class: 'overlay', role: 'alertdialog', 'aria-modal': 'true' },
+      [
+        makeEl('label', { class: 'quick-gentle overlay-gentle' }, [overlaySwitch]),
+        exorciseBtn,
+        hideBtn,
+      ],
+    );
+
+    expect(overlaySwitch.checked).toBe(true);
+    expect(overlaySwitch.disabled).toBe(true);
+    expect(getFocusableElements(overlayDialog)).toEqual([exorciseBtn, hideBtn]);
+
+    // Shift+Tab from Exorcise wraps directly to Hide for 5 minutes
+    doc.activeElement = exorciseBtn;
+    const shiftTab = makeKeyEvent('Tab', { shiftKey: true });
+    expect(trapFocusKeydown(shiftTab, overlayDialog)).toBe(true);
+    expect(shiftTab.defaultPrevented).toBe(true);
+    expect(doc.activeElement).toBe(hideBtn);
   });
 });

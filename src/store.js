@@ -9,7 +9,7 @@ const PAGES_CORRUPT = 'hml.pages.corrupt';
 export const defaultSettings = {
   gentleMode: false,
   soundOn: true,
-  musicOn: true,
+  musicOn: false,
   shortcutsOn: true,
   onboarded: false,
   masterVolume: 70,
