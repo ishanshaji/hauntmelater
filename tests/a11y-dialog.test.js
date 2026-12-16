@@ -432,6 +432,84 @@ describe('toggleDisclosure and closeActiveDisclosureOnEscape', () => {
     expect(closeActiveDisclosureOnEscape(esc, app)).toBe(false);
     expect(inertPanel.hidden).toBe(false);
   });
+
+  it('lazily mounts an adjacent panel via ensurePanel, defers aria-controls, preserves focus order, and reuses panel on repeat clicks', () => {
+    const { doc, makeEl } = createMockDom();
+    const exorciseBtn = makeEl('button', { 'data-action': 'exorcise' });
+    const hauntLaterBtn = makeEl('button', {
+      'data-action': 'snooze-menu',
+      'data-menu-id': 'sm-lazy',
+      'aria-expanded': 'false',
+    });
+    const editBtn = makeEl('button', { 'data-action': 'edit' });
+    const calendarBtn = makeEl('button', { 'data-action': 'add-calendar' });
+    const actions = makeEl('div', {}, [exorciseBtn, hauntLaterBtn, editBtn, calendarBtn]);
+    const app = makeEl('div', { id: 'app' }, [actions]);
+
+    // Before first click: no aria-controls and no mounted panel
+    expect(hauntLaterBtn.getAttribute('aria-controls')).toBeNull();
+    expect(doc.getElementById('sm-lazy')).toBeNull();
+
+    // Closing an unmounted disclosure does not invoke ensurePanel
+    const ensurePanel = vi.fn((trigger) => {
+      const plus10 = makeEl('button', { 'data-action': 'snooze', 'data-opt': '10m' });
+      const pickInput = makeEl('input', { name: 'snoozeAt', type: 'datetime-local' });
+      const pickForm = makeEl('form', { id: 'sm-lazy-pick', hidden: true }, [pickInput]);
+      const pickBtn = makeEl('button', {
+        'data-action': 'snooze-pick',
+        'aria-controls': 'sm-lazy-pick',
+        'aria-expanded': 'false',
+      });
+      const menu = makeEl('div', { id: trigger.dataset.menuId, hidden: true }, [plus10, pickBtn, pickForm]);
+      // Insert adjacent to trigger inside actions
+      const idx = actions.children.indexOf(trigger);
+      menu.parentNode = actions;
+      actions.children.splice(idx + 1, 0, menu);
+      return menu;
+    });
+
+    expect(toggleDisclosure(hauntLaterBtn, { open: false, root: app, ensurePanel })).toBeNull();
+    expect(ensurePanel).not.toHaveBeenCalled();
+
+    // First open mounts adjacent panel and sets aria-controls
+    const openState = toggleDisclosure(hauntLaterBtn, { root: app, ensurePanel });
+    expect(ensurePanel).toHaveBeenCalledTimes(1);
+    expect(openState?.open).toBe(true);
+    expect(hauntLaterBtn.getAttribute('aria-controls')).toBe('sm-lazy');
+    expect(hauntLaterBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(openState.panel.hidden).toBe(false);
+
+    // Focus order places snooze options right after Haunt me later and before Edit / Add to calendar
+    const plus10Btn = openState.panel.children[0];
+    const pickBtn = openState.panel.children[1];
+    expect(getFocusableElements(actions)).toEqual([
+      exorciseBtn,
+      hauntLaterBtn,
+      plus10Btn,
+      pickBtn,
+      editBtn,
+      calendarBtn,
+    ]);
+
+    // Open nested snooze-pick, then close parent via click; nested form collapses and ensurePanel is not called again
+    expect(toggleDisclosure(pickBtn, { root: app })?.open).toBe(true);
+    expect(toggleDisclosure(hauntLaterBtn, { root: app, ensurePanel })?.open).toBe(false);
+    expect(ensurePanel).toHaveBeenCalledTimes(1);
+    expect(openState.panel.hidden).toBe(true);
+    expect(openState.panel.children[2].hidden).toBe(true);
+    expect(pickBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // Reopen reuses the already mounted panel and Escape restores focus to Haunt me later
+    expect(toggleDisclosure(hauntLaterBtn, { root: app, ensurePanel })?.open).toBe(true);
+    expect(ensurePanel).toHaveBeenCalledTimes(1);
+    doc.activeElement = plus10Btn;
+    const esc = makeKeyEvent('Escape');
+    expect(closeActiveDisclosureOnEscape(esc, app)).toBe(true);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(openState.panel.hidden).toBe(true);
+    expect(hauntLaterBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(doc.activeElement).toBe(hauntLaterBtn);
+  });
 });
 
 describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
@@ -454,7 +532,7 @@ describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
     expect(settingSwitchBlock).toContain('role="switch"');
     expect(settingSwitchBlock).toContain('data-setting="${key}"');
     expect(settingSwitchBlock).toContain('isGentle && reduceMotionMQ?.matches');
-    expect(settingSwitchBlock).toContain('${disabled ? \'disabled\' : \'\'}');
+    expect(settingSwitchBlock).toContain("${disabled ? 'disabled' : ''}");
 
     // Keeps .app-frame inert when #overlay-root has content and initial focus on Exorcise
     expect(mainSource).toContain('appFrameEl.inert = Boolean(editingId || importChoice || overlayRootEl?.firstElementChild);');

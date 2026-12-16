@@ -86,6 +86,28 @@ export function correctPrefixLength(typed, title) {
 }
 
 /**
+ * Plain-text description of a typing mismatch, or '' when `typed` is a valid
+ * prefix of `title` under the same normalization rules as `typingMatches`.
+ * @param {unknown} typed
+ * @param {unknown} title
+ * @returns {string}
+ */
+export function typingErrorMessage(typed, title) {
+  const s = str(title);
+  if (normalizeIncantation(s).startsWith(normalizeIncantation(typed))) return '';
+  let n = correctPrefixLength(typed, s);
+  if (n === 0) {
+    while (n < s.length && WS.test(s[n])) n++;
+  }
+  if (n >= s.length || !s.slice(n).trim()) {
+    return 'Typo: remove extra characters at the end.';
+  }
+  const ch = s[n];
+  const expected = WS.test(ch) ? 'space' : `"${ch}"`;
+  return `Typo at character ${n + 1}. Expected ${expected} next.`;
+}
+
+/**
  * Typing_Exorcism score: typing speed in characters per minute over the
  * normalized incantation, so higher is better (stored in bestScores.typing).
  * The elapsed time is clamped to at least 1 second; a non-finite time or an
