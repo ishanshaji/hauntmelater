@@ -2901,31 +2901,6 @@ tickScheduler = createTickScheduler({
     });
   },
 });
-function scheduleChunkPrefetch() {
-  if (navigator.connection?.saveData) return;
-  const loaders = [
-    calendarLoader, boardLoader, pagesLoader, graveyardLoader, settingsLoader, gamesLoader, backupLoader, icsLoader,
-  ];
-  const schedule = (fn, timeout) => (
-    typeof window.requestIdleCallback === 'function'
-      ? window.requestIdleCallback(fn, { timeout })
-      : setTimeout(fn, timeout)
-  );
-  schedule(() => {
-    let i = 0;
-    const next = () => {
-      if (i >= loaders.length || navigator.connection?.saveData) return;
-      const loader = loaders[i++];
-      if (loader.get()) {
-        next();
-        return;
-      }
-      loader.load().catch(() => {}).finally(() => schedule(next, 2000));
-    };
-    next();
-  }, 1500);
-}
-
 syncHash(true);
 render();
 if (!document.hidden) tick();
@@ -2935,4 +2910,3 @@ document.addEventListener('visibilitychange', () => tickScheduler.onVisibilityCh
 if (settings.onboarded && loaderForView(view) && !loaderForView(view).get()) {
   showView(view);
 }
-scheduleChunkPrefetch();
