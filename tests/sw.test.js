@@ -28,18 +28,20 @@ function normalizeKey(req) {
   return u.origin === ORIGIN ? u.pathname + u.search : u.href;
 }
 
-function createMockResponse(body = '', { status = 200, headers = {}, type = 'basic' } = {}) {
+function createMockResponse(body = '', { status = 200, headers = {}, type = 'basic', redirected = false } = {}) {
+  const headerObj = new Headers(headers);
   const res = {
     status,
     ok: status >= 200 && status < 300,
     type,
-    headers,
+    redirected,
+    headers: headerObj,
     body,
     async text() {
       return String(body);
     },
     clone() {
-      return createMockResponse(body, { status, headers: { ...headers }, type });
+      return createMockResponse(body, { status, headers: new Headers(headerObj), type, redirected });
     },
   };
   return res;
@@ -324,7 +326,10 @@ describe('public/sw.js service worker', () => {
       const key = normalizeKey(req);
       if (req.mode === 'navigate' || key === '/' || key === '/index.html') {
         if (!online) throw new Error('offline');
-        return createMockResponse(htmlVersion, { status: 200 });
+        return createMockResponse(htmlVersion, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
       }
       return createMockResponse(`body:${key}`, { status: 200 });
     });
@@ -343,6 +348,96 @@ describe('public/sw.js service worker', () => {
     const navOffline = await env.dispatchFetch('/manor', { mode: 'navigate' });
     expect(navOffline.responded).toBe(true);
     expect(await navOffline.response.text()).toBe('v2-fresh-html');
+  });
+
+  it('fetch does not overwrite cached /index.html on non-HTML or non-basic navigations and does not fall back to /index.html for static assets', async () => {
+    let online = true;
+    const env = createSwEnv(async (req) => {
+      if (!online) throw new Error('offline');
+      const key = normalizeKey(req);
+      if (key === '/manifest.webmanifest') {
+        return createMockResponse('{"name":"Haunt Me Later"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/manifest+json' },
+        });
+      }
+      if (key === '/api/data') {
+        return createMockResponse('{"ok":true}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (key === '/opaque-route') {
+        return createMockResponse('<html>opaque</html>', {
+          status: 200,
+          type: 'opaque',
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (key === '/redirected-route') {
+        return createMockResponse('<html>redirected</html>', {
+          status: 200,
+          redirected: true,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (key === '/sw.js' || key === '/assets/index-BdLmxnhZ.js' || key === '/favicon.ico') {
+        return createMockResponse('<html>unexpected</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (key === '/upper-ct') {
+        return createMockResponse('<!doctype html><title>Updated</title>', {
+          status: 200,
+          headers: { 'Content-Type': 'TEXT/HTML; charset=UTF-8' },
+        });
+      }
+      if (key === '/index.html' || key === '/') {
+        return createMockResponse(SAMPLE_INDEX_HTML, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      return createMockResponse(`body:${key}`, { status: 200 });
+    });
+
+    await env.dispatchExtendable('install');
+
+    // Navigating to /manifest.webmanifest returns the manifest and preserves cached /index.html
+    const manifestNav = await env.dispatchFetch('/manifest.webmanifest', { mode: 'navigate' });
+    await manifestNav.waitAll();
+    expect(manifestNav.responded).toBe(true);
+    expect(await manifestNav.response.text()).toBe('{"name":"Haunt Me Later"}');
+    let cachedIndex = await (await env.caches.open('hml-v5')).match('/index.html');
+    expect(await cachedIndex.text()).toBe(SAMPLE_INDEX_HTML);
+
+    // Navigating to non-HTML content-type, opaque, redirected, or static asset paths preserves /index.html
+    for (const path of ['/api/data', '/opaque-route', '/redirected-route', '/sw.js', '/assets/index-BdLmxnhZ.js', '/favicon.ico']) {
+      const res = await env.dispatchFetch(path, { mode: 'navigate' });
+      await res.waitAll();
+      expect(res.responded).toBe(true);
+      cachedIndex = await (await env.caches.open('hml-v5')).match('/index.html');
+      expect(await cachedIndex.text()).toBe(SAMPLE_INDEX_HTML);
+    }
+
+    // Case-insensitive TEXT/HTML with charset updates cached /index.html
+    const validNav = await env.dispatchFetch('/upper-ct', { mode: 'navigate' });
+    await validNav.waitAll();
+    expect(validNav.responded).toBe(true);
+    cachedIndex = await (await env.caches.open('hml-v5')).match('/index.html');
+    expect(await cachedIndex.text()).toBe('<!doctype html><title>Updated</title>');
+
+    // Offline navigation to a static asset returns Response.error() rather than /index.html
+    online = false;
+    const offlineManifest = await env.dispatchFetch('/manifest.webmanifest', { mode: 'navigate' });
+    expect(offlineManifest.responded).toBe(true);
+    expect(offlineManifest.response.type).toBe('error');
+
+    // Offline navigation to / still returns the cached HTML app shell
+    const offlineRoot = await env.dispatchFetch('/', { mode: 'navigate' });
+    expect(offlineRoot.responded).toBe(true);
+    expect(await offlineRoot.response.text()).toBe('<!doctype html><title>Updated</title>');
   });
 
   it('fetch ignores non-GET and cross-origin requests', async () => {
