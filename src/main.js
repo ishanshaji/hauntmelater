@@ -904,11 +904,31 @@ function summonOnDay(key) {
   renderSheet();
 }
 
+const musicSuppressed = () => gentle() || !settings.soundOn;
+
+function musicSuppressionReason() {
+  if (gentle()) return 'Off in Gentle mode';
+  if (!settings.soundOn) return 'Sound effects are off';
+  return '';
+}
+
 function settingSwitch(key) {
   const isGentle = key === 'gentleMode';
+  const isMusic = key === 'musicOn';
+  const checked = isGentle ? gentle() : isMusic ? (settings.musicOn && !musicSuppressed()) : settings[key];
+  const disabled = (isGentle && reduceMotionMQ?.matches) || (isMusic && musicSuppressed());
   return `<input class="switch" type="checkbox" role="switch" data-setting="${key}"
-    ${(isGentle ? gentle() : settings[key]) ? 'checked' : ''}
-    ${isGentle && reduceMotionMQ?.matches ? 'disabled' : ''}>`;
+    ${checked ? 'checked' : ''}
+    ${disabled ? 'disabled' : ''}>`;
+}
+
+function musicToggleControl(extraClass = '') {
+  const reason = musicSuppressionReason();
+  const classes = extraClass ? `quick-music ${extraClass}` : 'quick-music';
+  return `<label class="${classes}"${reason ? ` data-suppressed="1" title="${reason}"` : ''}>`
+    + `<span>Haunted music</span>`
+    + `<span class="sr-only music-suppressed-note">${reason ? ` (${reason})` : ''}</span>`
+    + `${settingSwitch('musicOn')}</label>`;
 }
 
 function settingsView() {
@@ -1075,6 +1095,7 @@ function overlay(overdue, currentTime = now()) {
           <button class="btn ghosty" data-action="hide-overlay" data-id="${id}">Hide for 5 minutes</button>
         </div>
         ${r.bargained && r.id === refusedId ? '<p class="whisper">The ghost refuses your bargain.</p>' : ''}
+        <div class="overlay-audio">${musicToggleControl('overlay-music')}</div>
       </div>
     </div>
   </div>`;
@@ -1220,7 +1241,10 @@ function ensureShell(currentTime) {
       <header class="topbar">
         <div class="mobile-brand">${brand()}</div>
         <span class="today">${dateLabel.format(currentTime)}</span>
-        <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
+        <div class="topbar-controls">
+          ${musicToggleControl()}
+          <label class="quick-gentle"><span>Gentle mode</span>${settingSwitch('gentleMode')}</label>
+        </div>
       </header>
       <main id="main-content" class="canvas" tabindex="-1" data-view="${view}"></main>
     </div>
@@ -1231,6 +1255,28 @@ function ensureShell(currentTime) {
   sheetRootEl = app.querySelector('#sheet-root');
   overlayRootEl = app.querySelector('#overlay-root');
   todayEl = app.querySelector('.today');
+}
+
+function syncMusicSwitches() {
+  const suppressed = musicSuppressed();
+  const reason = musicSuppressionReason();
+  const effectiveChecked = Boolean(settings.musicOn && !suppressed);
+  app.querySelectorAll('[data-setting="musicOn"]').forEach((control) => {
+    control.checked = effectiveChecked;
+    control.disabled = suppressed;
+    const wrapper = control.closest('.quick-music');
+    if (wrapper) {
+      if (suppressed) {
+        wrapper.dataset.suppressed = '1';
+        wrapper.title = reason;
+      } else {
+        delete wrapper.dataset.suppressed;
+        wrapper.removeAttribute('title');
+      }
+      const note = wrapper.querySelector('.music-suppressed-note');
+      if (note) note.textContent = reason ? ` (${reason})` : '';
+    }
+  });
 }
 
 function syncShellChrome(currentTime) {
@@ -1246,6 +1292,7 @@ function syncShellChrome(currentTime) {
     quickGentle.checked = gentle();
     quickGentle.disabled = Boolean(reduceMotionMQ?.matches);
   }
+  syncMusicSwitches();
 }
 
 /** Update only `#sheet-root` (and `#overlay-root` when sheets open/close) + `.app-frame[inert]`. */
@@ -2468,7 +2515,9 @@ window.addEventListener('beforeunload', flushPageSave);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushPageSave(); });
 
 app.addEventListener('click', (e) => {
-  if (wantMusic()) sounds.music(true); // first gesture unlocks autoplay
+  if (wantMusic() && !e.target.closest?.('.quick-music, [data-setting="musicOn"]')) {
+    sounds.music(true); // first gesture unlocks autoplay
+  }
   const skip = e.target.closest('.skip-link');
   if (skip) {
     e.preventDefault();
@@ -2757,6 +2806,7 @@ app.addEventListener('change', (e) => {
   app.querySelectorAll('[data-setting]').forEach((control) => {
     if (control.dataset.setting === key) control.checked = settings[key];
   });
+  if (key === 'musicOn' || key === 'gentleMode' || key === 'soundOn') syncMusicSwitches();
 });
 
 // Keyboard: ARIA grid navigation across Calendar days with roving tabindex.
@@ -2845,8 +2895,10 @@ document.addEventListener('keydown', (e) => {
   trapFocusKeydown(e, dialog);
 });
 reduceMotionMQ?.addEventListener?.('change', () => {
-  if (editingId || exorcising || gaming) applyPreferences();
-  else render();
+  if (editingId || exorcising || gaming) {
+    applyPreferences();
+    syncShellChrome(now());
+  } else render();
 });
 
 /* -------------------------------- boot -------------------------------- */
