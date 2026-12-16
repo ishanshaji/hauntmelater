@@ -95,6 +95,8 @@ const DISCLOSURE_TRIGGER_SELECTOR = [
 
 const app = document.getElementById('app');
 const reduceMotionMQ = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+const mobileNavMQ = window.matchMedia?.('(max-width: 599.98px)');
+const shortViewportMQ = window.matchMedia?.('(max-height: 480px)');
 const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 const dueLabel = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const snoozeLabels = { '10m': '+10 min', '1h': '+1 hour', tomorrow: 'Tomorrow, 9 am' };
@@ -538,6 +540,8 @@ let activeIndex = null;
 let dueNodes = [];
 let todayEl = null;
 let appFrameEl = null;
+let sidebarEl = null;
+let sidebarResizeObserver = null;
 let mainContentEl = null;
 let sheetRootEl = null;
 let overlayRootEl = null;
@@ -1205,6 +1209,40 @@ function syncAppFrameInert() {
   appFrameEl.inert = Boolean(editingId || importChoice || overlayRootEl?.firstElementChild);
 }
 
+function syncMobileNavHeight() {
+  if (!sidebarEl || !app.contains(sidebarEl)) {
+    document.documentElement.style.removeProperty('--mobile-nav-height');
+    return;
+  }
+  const isFixedMobileBar = Boolean(mobileNavMQ?.matches && !shortViewportMQ?.matches)
+    && window.getComputedStyle?.(sidebarEl).position === 'fixed';
+  if (!isFixedMobileBar) {
+    document.documentElement.style.removeProperty('--mobile-nav-height');
+    return;
+  }
+  const height = Math.ceil(sidebarEl.getBoundingClientRect().height);
+  if (height > 0) {
+    document.documentElement.style.setProperty('--mobile-nav-height', `${height}px`);
+  }
+}
+
+function disconnectMobileNavObserver() {
+  sidebarResizeObserver?.disconnect();
+  sidebarResizeObserver = null;
+  sidebarEl = null;
+  document.documentElement.style.removeProperty('--mobile-nav-height');
+}
+
+function observeMobileNavHeight(el) {
+  disconnectMobileNavObserver();
+  sidebarEl = el;
+  syncMobileNavHeight();
+  if (typeof ResizeObserver === 'function' && el) {
+    sidebarResizeObserver = new ResizeObserver(() => syncMobileNavHeight());
+    sidebarResizeObserver.observe(el);
+  }
+}
+
 function ensureShell(currentTime) {
   if (appFrameEl && app.contains(appFrameEl)) return;
   app.innerHTML = `
@@ -1231,6 +1269,7 @@ function ensureShell(currentTime) {
   sheetRootEl = app.querySelector('#sheet-root');
   overlayRootEl = app.querySelector('#overlay-root');
   todayEl = app.querySelector('.today');
+  observeMobileNavHeight(app.querySelector('.sidebar'));
 }
 
 function syncShellChrome(currentTime) {
@@ -1301,6 +1340,7 @@ function render(tickPass = null) {
   applyPreferences(pass.maxLevel);
   syncTitle();
   if (!settings.onboarded) {
+    disconnectMobileNavObserver();
     app.innerHTML = onboarding();
     appFrameEl = null;
     mainContentEl = null;
@@ -2848,6 +2888,8 @@ reduceMotionMQ?.addEventListener?.('change', () => {
   if (editingId || exorcising || gaming) applyPreferences();
   else render();
 });
+mobileNavMQ?.addEventListener?.('change', syncMobileNavHeight);
+shortViewportMQ?.addEventListener?.('change', syncMobileNavHeight);
 
 /* -------------------------------- boot -------------------------------- */
 
