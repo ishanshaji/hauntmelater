@@ -2634,8 +2634,30 @@ app.addEventListener('click', (e) => {
       app.querySelectorAll('[data-action="board-menu"][aria-expanded="true"]').forEach((button) => {
         toggleDisclosure(button, { open: false, root: app });
       });
-      boardMenuId = opening ? id : null;
-      if (opening) toggleDisclosure(el, { open: true, root: app });
+      if (!opening) {
+        boardMenuId = null;
+        break;
+      }
+      const menuId = `bm-${id}`;
+      let panel = document.getElementById(menuId);
+      if (!panel) {
+        const board = boardLoader.get();
+        const r = board ? reminders.find((x) => x.id === id && x.status === 'active') : null;
+        const col = r ? board.columnOf(r, now()) : null;
+        if (!r || !col || col === 'Banished') {
+          boardMenuId = null;
+          break;
+        }
+        el.insertAdjacentHTML('afterend', board.moveMenuPanel(r, col, false));
+        panel = document.getElementById(menuId);
+      }
+      if (!panel) {
+        boardMenuId = null;
+        break;
+      }
+      el.setAttribute('aria-controls', menuId);
+      boardMenuId = id;
+      toggleDisclosure(el, { open: true, root: app });
       break;
     }
     case 'board-move': moveBoardCard(id, el.dataset.to); break;
