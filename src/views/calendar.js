@@ -12,6 +12,7 @@ import { esc, srOnly } from './a11y.js';
 export const VISIBLE_PER_DAY = 3;
 
 const monthLabel = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+export const formatMonthLabel = (year, month) => monthLabel.format(new Date(year, month, 1));
 const weekdayShort = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
 const dayLong = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 const timeShort = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
@@ -156,7 +157,7 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
     <div class="cal-header">
       <div>
         <h1 id="view-title" tabindex="-1">Calendar</h1>
-        <h2 id="cal-month" aria-live="polite">${esc(monthLabel.format(new Date(year, month, 1)))}</h2>
+        <h2 id="cal-month">${esc(formatMonthLabel(year, month))}</h2>
       </div>
       <div class="cal-controls">
         <button type="button" class="btn small" data-action="cal-prev" aria-label="Previous month">‹ Previous</button>
