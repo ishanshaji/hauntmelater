@@ -273,11 +273,12 @@ export function ambienceTargetVolume() {
 }
 
 export const sounds = {
-  /** Start or stop the looping haunted ambience. Stays stopped while the Sound setting is off or Gentle_Mode is on. */
+  /** Start or stop the looping haunted ambience. Stays stopped while the Sound setting is off, Gentle_Mode is on, or before Audio_Unlock. */
   music(on) {
     musicWanted = !!on;
     try {
       if (on && state.soundOn && !state.gentle) {
+        if (!state.unlocked) return;
         music ??= Object.assign(new Audio('/audio/ambience.ogg'), { loop: true, volume: ambienceTarget });
         if (music.paused) {
           cancelFade();
