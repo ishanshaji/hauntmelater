@@ -172,25 +172,36 @@ describe('Lazy snooze menu disclosure & Escape dismissal compatibility', () => {
       return el;
     }
 
-    const trigger = makeEl({ 'aria-controls': 'sm-r1', 'aria-expanded': 'false' });
+    const trigger = makeEl({ 'data-menu-id': 'sm-r1', 'aria-expanded': 'false' });
     trigger.dataset.action = 'snooze-menu';
+    trigger.dataset.menuId = 'sm-r1';
     const root = {
       ownerDocument: doc,
       contains: () => true,
       querySelectorAll: () => (trigger.getAttribute('aria-expanded') === 'true' ? [trigger] : []),
     };
 
-    // Before first click, panel is not mounted in the DOM
+    // Before first click, panel is not mounted and trigger has no dangling aria-controls
     expect(doc.getElementById('sm-r1')).toBeNull();
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
 
-    // First click lazily mounts the hidden panel, then toggleDisclosure opens it
-    const panel = makeEl({ id: 'sm-r1' });
-    panel.hidden = true;
-    nodes.set('sm-r1', panel);
+    // First click lazily mounts the hidden panel via ensurePanel, sets aria-controls, and opens it
+    let mountCount = 0;
+    const ensurePanel = (el) => {
+      mountCount += 1;
+      const mounted = makeEl({ id: el.dataset.menuId });
+      mounted.id = el.dataset.menuId;
+      mounted.hidden = true;
+      nodes.set(el.dataset.menuId, mounted);
+      return mounted;
+    };
 
-    const openState = toggleDisclosure(trigger, { root });
+    const openState = toggleDisclosure(trigger, { root, ensurePanel });
+    const panel = doc.getElementById('sm-r1');
+    expect(mountCount).toBe(1);
     expect(openState.open).toBe(true);
     expect(panel.hidden).toBe(false);
+    expect(trigger.getAttribute('aria-controls')).toBe('sm-r1');
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
     // Escape closes the mounted disclosure and restores focus to the trigger
@@ -203,6 +214,11 @@ describe('Lazy snooze menu disclosure & Escape dismissal compatibility', () => {
     expect(panel.hidden).toBe(true);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.focused).toBe(true);
+
+    // Reopening reuses the mounted panel without mounting a duplicate
+    const reopenState = toggleDisclosure(trigger, { root, ensurePanel });
+    expect(reopenState.open).toBe(true);
+    expect(mountCount).toBe(1);
   });
 });
 
@@ -215,12 +231,26 @@ describe('Regression guardrails against full-app rebuilds in src/main.js', () =>
     expect(mainSource).toContain('function renderSheet(');
     expect(mainSource).toContain('function renderOverlay(');
 
-    // card() does not eagerly render snoozeMenu()
+    // card() does not eagerly render snoozeMenu(), and snoozeButton() defers aria-controls
+    const snoozeButtonBlock = mainSource.slice(
+      mainSource.indexOf('function snoozeButton('),
+      mainSource.indexOf('function card('),
+    );
+    expect(snoozeButtonBlock).toContain('data-menu-id=');
+    expect(snoozeButtonBlock).not.toContain('aria-controls=');
+
     const cardBlock = mainSource.slice(
       mainSource.indexOf('function card('),
       mainSource.indexOf('function renderHomeResults('),
     );
     expect(cardBlock).not.toContain('snoozeMenu(');
+
+    const snoozeCaseBlock = mainSource.slice(
+      mainSource.indexOf("case 'snooze-menu':"),
+      mainSource.indexOf("case 'snooze':"),
+    );
+    expect(snoozeCaseBlock).toContain('ensurePanel');
+    expect(snoozeCaseBlock).toContain("insertAdjacentHTML('afterend'");
 
     // #home-search input is debounced by 150 ms
     expect(mainSource).toContain('const SEARCH_DEBOUNCE_MS = 150;');

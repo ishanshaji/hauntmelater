@@ -596,7 +596,7 @@ function snoozeMenu(id, menuId) {
 }
 
 function snoozeButton(menuId, id) {
-  return `<button class="btn" data-action="snooze-menu" data-id="${id}" aria-controls="${menuId}"
+  return `<button class="btn" data-action="snooze-menu" data-id="${id}" data-menu-id="${menuId}"
     aria-expanded="false">Haunt me later</button>`;
 }
 
@@ -2603,15 +2603,19 @@ app.addEventListener('click', (e) => {
       break;
     case 'exorcise': doExorcise(id); break;
     case 'snooze-menu': {
-      const menuId = el.getAttribute('aria-controls');
-      if (menuId && !document.getElementById(menuId)) {
-        const container = el.closest('.card, .haunting-copy');
-        const targetId = el.dataset.id ?? container?.dataset.id;
-        if (container && targetId) {
-          container.insertAdjacentHTML('beforeend', snoozeMenu(esc(targetId), esc(menuId)));
-        }
-      }
-      toggleDisclosure(el, { root: app });
+      toggleDisclosure(el, {
+        root: app,
+        ensurePanel: (trigger) => {
+          const menuId = trigger.dataset.menuId || trigger.getAttribute('aria-controls');
+          if (!menuId) return null;
+          const existing = document.getElementById(menuId);
+          if (existing) return existing;
+          const targetId = trigger.dataset.id ?? trigger.closest('.card, .haunting-copy')?.dataset.id;
+          if (!targetId) return null;
+          trigger.insertAdjacentHTML('afterend', snoozeMenu(esc(targetId), esc(menuId)));
+          return document.getElementById(menuId);
+        },
+      });
       break;
     }
     case 'snooze': doSnooze(id, el.dataset.opt); break;
