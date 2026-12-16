@@ -173,7 +173,7 @@ describe('semantic interactive border token and WCAG 2.2 non-text contrast', () 
     expect(extractRuleBlock(styleCss, '.snooze-pick input[aria-invalid="true"]')).toContain('border-color: var(--danger)');
     expect(extractRuleBlock(pagesCss, '.pg-title[aria-invalid="true"]')).toContain('border-color: var(--danger)');
     expect(extractRuleBlock(pagesCss, '.pg-icon input:checked + span')).toContain('border-color: var(--accent)');
-    expect(extractRuleBlock(gamesCss, '.typing-field input[aria-invalid="true"]')).toContain('border-color: var(--danger)');
+    expect(extractRuleBlock(gamesCss, '.typing-field input[aria-invalid="true"]')).toContain('border: 2px dashed var(--danger)');
     expect(extractRuleBlock(gamesCss, '.memory-card.is-matched')).toContain('border: 2px solid var(--accent)');
   });
 

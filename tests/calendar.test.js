@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import fc from 'fast-check';
 import {
   dayKey, monthGrid, bucketByDay, newReminderTimeFor,
   stepCalendarDay, rowBoundaryDay, shiftMonthDay, defaultActiveDay,
 } from '../src/calendar.js';
-import { calendarView } from '../src/views/calendar.js';
+import { calendarView, calendarDayCell } from '../src/views/calendar.js';
 
 // Expected local date one calendar day after `d`, compared by y/m/d (DST-safe).
 function nextDayKey(d) {
@@ -416,5 +418,82 @@ describe('calendarView roving tabindex and accessible markup', () => {
         expect(withGrid).not.toContain('Banished Dec 14 A');
       }
     }
+  });
+
+  it('renders responsive .cal-date-full labels with aria-hidden="true" and preserves .cal-time in active items and tombstones', () => {
+    const withBanished = [
+      ...sampleReminders,
+      {
+        id: 'done-dec-14',
+        title: 'Banished Dec 14 Tombstone',
+        status: 'done',
+        dueAt: new Date(2026, 10, 1, 9, 0).toISOString(),
+        completedAt: new Date(2026, 11, 14, 11, 30).toISOString(),
+        createdAt: new Date(2026, 10, 1, 8, 0).toISOString(),
+        snoozeCount: 0,
+      },
+    ];
+    const opts = {
+      reminders: withBanished,
+      now: nowMs,
+      year: 2026,
+      month: 11,
+      showBanished: true,
+      expandedDay: null,
+      activeDay: '2026-12-14',
+    };
+
+    const html = calendarView(opts);
+    const cells = extractCells(html);
+    expect(cells).toHaveLength(42);
+
+    const shortFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+    const expectedTodayShort = shortFmt.format(new Date(2026, 11, 14));
+    const expectedPastShort = shortFmt.format(new Date(2026, 11, 8));
+
+    // Every day cell renders .cal-date-full with aria-hidden="true" alongside .sr-only dateDetails.
+    for (const cell of cells) {
+      expect(cell).toMatch(/<span class="cal-date-full" aria-hidden="true">[^<]+<\/span>/);
+      expect(cell).toContain('<span class="sr-only">, ');
+    }
+
+    const todayCell = cells.find((c) => c.includes('data-day="2026-12-14"'));
+    expect(todayCell).toContain(`<span class="cal-date-full" aria-hidden="true">${expectedTodayShort}</span>`);
+    // Both active reminder buttons and banished tombstones include .cal-time spans.
+    expect(todayCell).toMatch(/<button type="button" class="cal-item [^"]*"[^>]*tabindex="0"><span class="cal-time">[^<]+<\/span>/);
+    expect(todayCell).toMatch(/<li class="cal-item cal-tomb"[^>]*><span class="cal-time"><span aria-hidden="true">†<\/span> [^<]+<\/span>/);
+
+    // Past day cell renders .cal-date-full inside the non-interactive <span class="cal-date">.
+    const pastCell = cells.find((c) => c.includes('data-day="2026-12-08"'));
+    expect(pastCell).toContain(`<span class="cal-date-full" aria-hidden="true">${expectedPastShort}</span>`);
+
+    // calendarDayCell() matches calendarView() for both active and past cells.
+    const patchedToday = calendarDayCell({ ...opts, day: '2026-12-14' });
+    const patchedPast = calendarDayCell({ ...opts, day: '2026-12-08' });
+    expect(patchedToday).toContain(`<span class="cal-date-full" aria-hidden="true">${expectedTodayShort}</span>`);
+    expect(patchedToday).toMatch(/<li class="cal-item cal-tomb"[^>]*><span class="cal-time">/);
+    expect(patchedPast).toContain(`<span class="cal-date-full" aria-hidden="true">${expectedPastShort}</span>`);
+    expect(html).toContain(patchedToday);
+    expect(html).toContain(patchedPast);
+  });
+
+  it('defines mobile single-column reflow rules without hiding .cal-time in src/styles/calendar.css', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/styles/calendar.css'), 'utf8');
+    // Never hide .cal-time at narrow widths (WCAG 2.2 F102).
+    expect(css).not.toMatch(/\.cal-time\s*\{[^}]*display\s*:\s*none/);
+    // Hide responsive full date label on desktop/tablet and reveal below 600px.
+    expect(css).toMatch(/\.cal-date-full\s*\{\s*display\s*:\s*none;\s*\}/);
+    expect(css).toContain('@media (max-width: 599.98px)');
+    const mobileBlock = css.slice(css.indexOf('@media (max-width: 599.98px)'));
+    expect(mobileBlock).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(mobileBlock).toContain('.cal-head');
+    expect(mobileBlock).toContain('clip: rect(0 0 0 0)');
+    expect(mobileBlock).toContain('min-height: auto');
+    expect(mobileBlock).toMatch(/\.cal-date-full\s*\{[^}]*display\s*:\s*inline/);
+    // Unwrapping rules (WCAG 2.2 C33) apply below 775px and cascade to mobile.
+    expect(css).toContain('white-space: normal');
+    expect(css).toContain('overflow: visible');
+    expect(css).toContain('text-overflow: clip');
+    expect(css).toContain('overflow-wrap: anywhere');
   });
 });

@@ -48,6 +48,7 @@ button.cal-date:hover { background: var(--raised); }
 .cal-day.is-today .cal-date { background: var(--accent); color: #151a13; }
 .cal-day.is-today button.cal-date:hover { background: var(--accent); filter: brightness(1.06); }
 .cal-date:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cal-date-full { display: none; }
 .cal-items { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
 .cal-items > li { min-width: 0; }
 .cal-item {
@@ -104,17 +105,64 @@ button.cal-item:hover { background: #30382e; }
 }
 
 @media (max-width: 775px) {
-  .cal-time { display: none; }
+  .cal-item,
+  button.cal-item,
+  button.cal-item .cal-title,
+  .cal-tomb {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  button.cal-item,
+  .cal-tomb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 1px 4px;
+  }
+  .cal-item .cal-time { flex-shrink: 0; }
+  .cal-item .cal-title { flex: 1 1 120px; min-width: 0; max-width: 100%; }
 }
-/* 24.4: seven columns still fit a 360px screen (about 44px each). */
-@media (max-width: 540px) {
-  .cal-grid, .cal-row { gap: 2px; }
-  .cal-day { min-height: 78px; padding: 3px 2px; }
-  .cal-weekday { padding: 2px; font-size: .6875rem; text-align: center; letter-spacing: 0; }
-  .cal-date { align-self: center; padding: 0 4px; font-size: .75rem; }
-  .cal-item { padding: 2px 3px; border-inline-start-width: 2px; font-size: .6875rem; }
+
+/* WCAG 2.2 SC 1.4.10 Reflow (C32/C33): stack days into a single column below 600px
+   so titles, tombstones, and times remain fully legible down to 320px width. */
+@media (max-width: 599.98px) {
+  .cal-grid { position: relative; }
+  .cal-row { grid-template-columns: minmax(0, 1fr); }
+  .cal-head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  .cal-day { min-height: auto; padding: 8px 10px; gap: 6px; }
+  .cal-date {
+    align-self: flex-start;
+    justify-content: flex-start;
+    padding: 0 8px;
+    font-size: 0;
+    text-align: left;
+  }
+  .cal-date-full { display: inline; font-size: .8125rem; line-height: 1.55; }
+  .cal-item {
+    padding: 6px 8px;
+    font-size: .8125rem;
+    line-height: 1.35;
+  }
+  button.cal-item,
+  .cal-tomb {
+    gap: 2px 6px;
+  }
   button.cal-item { min-height: var(--target-min); }
-  .cal-more { align-self: center; min-width: var(--target-min); min-height: var(--target-min); padding: 2px 4px; font-size: .6875rem; }
+  .cal-more { align-self: flex-start; min-width: var(--target-min); min-height: var(--target-min); }
   .cal-controls { width: 100%; }
   .cal-controls .btn { flex: 1 1 0; }
 }
