@@ -11,6 +11,7 @@ import {
   typingMatches,
   typingSeconds,
   correctPrefixLength,
+  typingErrorMessage,
   typingScore,
 } from '../src/games/typing.js';
 import { MEMORY_TYPES, dealDeck, isMatch, isSolved } from '../src/games/memory.js';
@@ -658,6 +659,27 @@ describe('Typing_Exorcism logic', () => {
     expect(correctPrefixLength('pay', title)).toBe(3);
     expect(correctPrefixLength('pax the rent', title)).toBe(2);
     expect(correctPrefixLength('pay ', title)).toBe(5);
+  });
+
+  it('typingErrorMessage describes typos and returns empty string for valid prefixes', () => {
+    const title = 'Begone, restless spirit';
+    expect(typingErrorMessage('', title)).toBe('');
+    expect(typingErrorMessage('   ', title)).toBe('');
+    expect(typingErrorMessage(undefined, title)).toBe('');
+    expect(typingErrorMessage('beg', title)).toBe('');
+    expect(typingErrorMessage('BEGONE, ', title)).toBe('');
+    expect(typingErrorMessage('  begone,   restless  ', title)).toBe('');
+    expect(typingErrorMessage('BegZZ', title)).toBe('Typo at character 4. Expected "o" next.');
+    expect(typingErrorMessage('Begone,x', title)).toBe('Typo at character 8. Expected space next.');
+    expect(typingErrorMessage('Begone, restless spirit!', title)).toBe(
+      'Typo: remove extra characters at the end.',
+    );
+    expect(typingErrorMessage('Payx', 'Pay  the Rent')).toBe(
+      'Typo at character 4. Expected space next.',
+    );
+    expect(typingErrorMessage('pay x', 'Pay  the Rent')).toBe(
+      'Typo at character 6. Expected "t" next.',
+    );
   });
 
   it('typingScore is characters per minute over the normalized title', () => {

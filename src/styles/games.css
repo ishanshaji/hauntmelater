@@ -31,13 +31,13 @@
   aspect-ratio: 1;
   min-height: 72px;
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 10px;
   background: var(--raised);
   color: var(--paper);
   touch-action: manipulation;
 }
-.banish-cell:not(:disabled):hover { border-color: var(--faint); }
+.banish-cell:not(:disabled):hover { border-color: var(--control-border-hover); }
 .banish-cell:disabled { opacity: .7; }
 .cell-num { position: absolute; top: 6px; left: 8px; color: var(--faint); font-size: .75rem; }
 .banish-cell .ghost { display: block; width: 58%; color: var(--paper); animation: ghost-flicker .8s ease-out; }
@@ -75,12 +75,19 @@
   width: 100%;
   min-height: 44px;
   padding: 8px 10px;
-  border: 1px solid #596557;
+  border: 1px solid var(--control-border);
   border-radius: 7px;
   background: var(--ground);
   color: var(--ink);
 }
-.typing-field input[aria-invalid="true"] { border-color: var(--danger); }
+.typing-field input[aria-invalid="true"] {
+  padding: 7px 9px;
+  border: 2px dashed var(--danger);
+}
+.typing-error {
+  margin-top: 6px;
+  font-size: .875rem;
+}
 .typing-field input:disabled { opacity: .7; }
 
 /* Memory_Game (Req 22). 4 × 2 cards; a matched card gets a thicker accent border, not color alone. */
@@ -93,13 +100,13 @@
   aspect-ratio: 3 / 4;
   min-height: 84px;
   padding: 4px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 10px;
   background: var(--raised);
   color: var(--paper);
   touch-action: manipulation;
 }
-.memory-card:not(.is-up):hover { border-color: var(--faint); }
+.memory-card:not(.is-up):hover { border-color: var(--control-border-hover); }
 .memory-back { font-family: var(--display); font-size: 1.75rem; color: var(--faint); }
 .memory-card .ghost { display: block; width: 52%; color: var(--paper); animation: ghost-flicker .8s ease-out; }
 .memory-card .ghost svg { display: block; width: 100%; height: auto; }
