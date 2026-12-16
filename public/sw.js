@@ -10,7 +10,6 @@ const PRECACHE_ASSETS = [];
 function isRuntimeAsset(pathname) {
   return (
     pathname.startsWith('/art/') ||
-    pathname.startsWith('/audio/') ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/icon.svg' ||
     pathname === '/icon-180.png' ||
@@ -19,10 +18,88 @@ function isRuntimeAsset(pathname) {
   );
 }
 
+async function buildRangeResponse(fullRes, rangeHeader) {
+  const buf = await fullRes.arrayBuffer();
+  const total = buf.byteLength;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match || (!match[1] && !match[2])) {
+    return new Response(null, {
+      status: 416,
+      statusText: 'Range Not Satisfiable',
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0 || total === 0) {
+      return new Response(null, {
+        status: 416,
+        statusText: 'Range Not Satisfiable',
+        headers: { 'Content-Range': `bytes */${total}` },
+      });
+    }
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+  }
+
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= total || end < start) {
+    return new Response(null, {
+      status: 416,
+      statusText: 'Range Not Satisfiable',
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+
+  const slice = buf.slice(start, end + 1);
+  const headers = {
+    'Content-Range': `bytes ${start}-${end}/${total}`,
+    'Content-Length': String(slice.byteLength),
+    'Accept-Ranges': 'bytes',
+  };
+  const contentType = fullRes.headers?.get?.('content-type');
+  if (contentType) {
+    headers['Content-Type'] = contentType;
+  }
+  return new Response(slice, {
+    status: 206,
+    statusText: 'Partial Content',
+    headers,
+  });
+}
+
+async function handleAudioRequest(request, url) {
+  const runtimeCache = await caches.open(RUNTIME_CACHE);
+  let fullRes = await runtimeCache.match(url.pathname, { ignoreVary: true });
+  if (!fullRes) {
+    try {
+      const networkRes = await fetch(url.href);
+      if (networkRes.status !== 200) {
+        return networkRes;
+      }
+      await runtimeCache.put(url.pathname, networkRes.clone()).catch(() => {});
+      fullRes = networkRes;
+    } catch {
+      return Response.error();
+    }
+  }
+  const rangeHeader = request.headers?.get?.('range');
+  if (rangeHeader) {
+    return buildRangeResponse(fullRes, rangeHeader);
+  }
+  return fullRes;
+}
+
 function isHtmlNavigationPath(pathname) {
   if (
     isRuntimeAsset(pathname) ||
     pathname.startsWith('/assets/') ||
+    pathname.startsWith('/audio/') ||
     pathname === '/sw.js'
   ) {
     return false;
@@ -152,6 +229,11 @@ self.addEventListener('fetch', (e) => {
         }
       })
     );
+    return;
+  }
+
+  if (url.pathname.startsWith('/audio/')) {
+    e.respondWith(handleAudioRequest(e.request, url));
     return;
   }
 
