@@ -9,7 +9,7 @@ import {
   normalizeIncantation, typingMatches, typingSeconds, correctPrefixLength, typingScore,
 } from '../games/typing.js';
 import { dealDeck, isMatch, isSolved } from '../games/memory.js';
-import { TYPES } from '../logic.js';
+import { TYPES, hauntLevel } from '../logic.js';
 import { trapFocusKeydown } from '../a11y-dialog.js';
 
 export const SPAWN_MS = 800;
@@ -582,6 +582,25 @@ export function playMemory({ seed = Date.now(), gentle = false, sound, title } =
 
     root.querySelector('#memory-title').focus({ preventScroll: true });
   });
+}
+
+export function playRitualGame({ reminder, title, choice = 'banish', now, gentle = false, sound, shortcutsOn = true }) {
+  const ghost = TYPES[reminder.type]?.ghost ?? 'the ghost';
+  return choice === 'typing'
+    ? playTyping({
+      title: reminder.title,
+      heading: title ?? `Exorcise ${ghost}`,
+      gentle,
+      sound,
+    })
+    : playBanish({
+      hauntLevel: hauntLevel(reminder, now),
+      gentle,
+      seed: Date.now(),
+      sound,
+      title: title ?? `Banish ${ghost}`,
+      shortcutsOn,
+    });
 }
 
 function escapeHtml(s) {
