@@ -24,6 +24,7 @@ import {
   DUE_GROUPS, dayBoundaries, groupByDueEntries, filterActiveEntries, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+import { createLiveAnnouncer } from './a11y-live.js';
 import { createCardVisibilityObserver } from './visibility.js';
 
 const cardVisibility = createCardVisibilityObserver();
@@ -243,16 +244,8 @@ document.body.append(soundBanner);
 sounds.onLocked(() => { soundBanner.hidden = false; });
 sounds.onUnlock(() => { soundBanner.hidden = true; });
 
-// Polite announcements that must survive re-renders (e.g. the Bargain refusal, 20.7).
-const announcer = document.createElement('p');
-announcer.className = 'sr-only';
-announcer.setAttribute('role', 'status');
-announcer.setAttribute('aria-live', 'polite');
-document.body.append(announcer);
-function announce(text) {
-  announcer.textContent = '';
-  setTimeout(() => { announcer.textContent = text; }, 50); // clear first so a repeat is read again
-}
+// Shared persistent dual-channel live-region announcer mounted outside #app (WCAG 2.2 SC 4.1.3).
+const { announce } = createLiveAnnouncer(document);
 
 const persist = () => checked(saveReminders(reminders));
 const persistPages = () => checked(savePages(pages)); // used by Pages tasks
@@ -871,13 +864,18 @@ function moveCalendarActiveDay(nextKey) {
     focusCalendarDay(nextKey);
     return;
   }
-  if (y !== cur.year || (m - 1) !== cur.month) {
+  const monthChanged = y !== cur.year || (m - 1) !== cur.month;
+  if (monthChanged) {
     calMonth = { year: y, month: m - 1 };
     calExpanded = null;
   }
   calActiveDay = nextKey;
   render();
   focusCalendarDay(nextKey);
+  if (monthChanged) {
+    const cal = calendarLoader.get();
+    if (cal) announce(cal.formatMonthLabel(y, m - 1));
+  }
 }
 
 /** Previous/Next step the shown month by `delta`; Today (delta null) returns to the current month (16.1). */
@@ -892,6 +890,7 @@ function moveCalendar(delta, focusSelector) {
   calActiveDay = delta === null ? cal.dayKey(today) : null;
   render();
   app.querySelector(focusSelector)?.focus({ preventScroll: true });
+  announce(cal.formatMonthLabel(calMonth.year, calMonth.month));
 }
 
 /** Empty-area selection of a Day_Cell dated today or later opens Summon for that day (16.4). */
@@ -1941,7 +1940,7 @@ function doCustomSnooze(form) {
     input.setAttribute('aria-invalid', 'true');
     input.setAttribute('aria-describedby', err.id);
     input.focus();
-    announce(res.error);
+    announce(res.error, 'assertive');
     return;
   }
   reminders = reminders.map((x) => (x.id === id ? res.reminder : x));
@@ -2093,7 +2092,10 @@ function flushPageSave() {
   if (!pageSaveTimer) return;
   clearTimeout(pageSaveTimer);
   pageSaveTimer = 0;
-  setPageStatus(persistPages() ? 'Saved' : 'Not saved');
+  const saved = persistPages();
+  setPageStatus(saved ? 'Saved' : 'Not saved');
+  if (saved) announce('Page saved');
+  else announce('Page not saved', 'assertive');
 }
 
 function schedulePageSave() {
@@ -2275,14 +2277,19 @@ function insertTextBlockAfter(id) {
 }
 
 /** Title must be 1–120 characters (13.2). Returns the trimmed value, or null while invalid. */
-function checkTitle(input) {
+function checkTitle(input, { announceError = true } = {}) {
   const maxLen = pagesLoader.get()?.TITLE_MAX ?? 120;
   const value = input.value.trim();
   const ok = value.length >= 1 && value.length <= maxLen;
+  const wasInvalid = input.getAttribute('aria-invalid') === 'true';
   if (ok) input.removeAttribute('aria-invalid');
   else input.setAttribute('aria-invalid', 'true');
   const error = app.querySelector('#pg-title-error');
   if (error) error.hidden = ok;
+  if (!ok && !wasInvalid && announceError) {
+    const msg = error?.textContent?.trim() || `Give this page a name (1–${maxLen} characters).`;
+    announce(msg, 'assertive');
+  }
   return ok ? value : null;
 }
 
@@ -2315,7 +2322,7 @@ function restoreEditorFocus(f) {
   const input = app.querySelector('#pg-title');
   if (!input) return;
   input.value = f.title;
-  checkTitle(input);
+  checkTitle(input, { announceError: false });
   input.focus({ preventScroll: true });
   input.setSelectionRange(f.start, f.end);
 }
@@ -2404,7 +2411,7 @@ function moveGrimoirePage(select) {
     select.value = page.parentId ?? '';
     const msg = 'A page cannot hide inside itself.';
     if (error) { error.textContent = msg; error.hidden = false; }
-    announce(msg);
+    announce(msg, 'assertive');
     return;
   }
   cancelPageSave(); // persistPages below writes every pending edit too
@@ -2547,15 +2554,18 @@ app.addEventListener('compositionend', (e) => {
 app.addEventListener('focusout', (e) => {
   const el = e.target;
   if (!el.closest?.('.pg-editor')) return;
-  if (el.id === 'pg-title' && checkTitle(el) === null) {
+  let restoredTitle = null;
+  if (el.id === 'pg-title' && checkTitle(el, { announceError: false }) === null) {
     const restored = openPage()?.title ?? pagesLoader.get()?.DEFAULT_PAGE_TITLE ?? 'Untitled grimoire';
     el.value = restored; // an empty title reverts to the last valid one
-    checkTitle(el);
+    checkTitle(el, { announceError: false });
     syncTitle();
     const heading = app.querySelector('#view-title');
     if (heading) heading.textContent = restored;
+    restoredTitle = restored;
   }
   flushPageSave();
+  if (restoredTitle !== null) announce(`Page title restored to “${restoredTitle}”.`);
 });
 
 // Never lose the last keystrokes when the tab closes or goes to the background.
