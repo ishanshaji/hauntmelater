@@ -518,7 +518,7 @@ describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
 
   it('renders the shared gentleMode switch in overlay() while keeping .app-frame inert and initial focus on Exorcise', () => {
     const overlayStart = mainSource.indexOf('function overlay(');
-    const overlayEnd = mainSource.indexOf('function onboarding(');
+    const overlayEnd = mainSource.indexOf('function cueStillValid(');
     const overlayBlock = mainSource.slice(overlayStart, overlayEnd);
 
     expect(overlayBlock).toContain('role="alertdialog"');
@@ -527,7 +527,7 @@ describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
     expect(overlayBlock).toContain('<label class="quick-gentle overlay-gentle"><span>Gentle mode</span>${settingSwitch(\'gentleMode\')}</label>');
 
     const settingSwitchStart = mainSource.indexOf('function settingSwitch(');
-    const settingSwitchEnd = mainSource.indexOf('function settingsView(');
+    const settingSwitchEnd = mainSource.indexOf('function musicToggleControl(');
     const settingSwitchBlock = mainSource.slice(settingSwitchStart, settingSwitchEnd);
     expect(settingSwitchBlock).toContain('role="switch"');
     expect(settingSwitchBlock).toContain('data-setting="${key}"');
@@ -535,7 +535,7 @@ describe('Overdue Overlay Gentle mode switch (WCAG 2.2 SC 2.2.2)', () => {
     expect(settingSwitchBlock).toContain("${disabled ? 'disabled' : ''}");
 
     // Keeps .app-frame inert when #overlay-root has content and initial focus on Exorcise
-    expect(mainSource).toContain('appFrameEl.inert = Boolean(editingId || importChoice || overlayRootEl?.firstElementChild);');
+    expect(mainSource).toContain('appFrameEl.inert = Boolean(editingId || hasImportChoice() || overlayRootEl?.firstElementChild);');
     expect(mainSource).toContain("overlayRootEl.querySelector('.overlay [data-action=exorcise]')?.focus()");
 
     // Ensures overlay header styles and gentle-mode motion stop rule remain present

@@ -177,3 +177,211 @@ export function calendarView({ reminders, now, year, month, showBanished, expand
     </div>
   </section>`;
 }
+
+export function createCalendarController(ctx) {
+  const { app } = ctx;
+  let calMonth = null; // { year, month } shown in the Calendar_View; null means the current month
+  let calExpanded = null; // YYYY-MM-DD of the Day_Cell whose "+N more" list is open (16.3)
+  let calActiveDay = null; // YYYY-MM-DD of the active Day_Cell for roving tabindex
+
+  function render() {
+    const currentTime = ctx.now();
+    const today = new Date(currentTime);
+    const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+    const grid = monthGrid(year, month);
+    const gridKeys = new Set(grid.map(dayKey));
+    const todayKey = dayKey(today);
+    const activeDay = calActiveDay && gridKeys.has(calActiveDay)
+      ? calActiveDay
+      : gridKeys.has(todayKey)
+        ? todayKey
+        : dayKey(new Date(year, month, 1));
+    calActiveDay = activeDay;
+    return calendarView({
+      reminders: ctx.getReminders(),
+      now: currentTime,
+      year,
+      month,
+      showBanished: !!ctx.getSettings().showBanished,
+      expandedDay: calExpanded,
+      activeDay,
+      grid,
+    });
+  }
+
+  function setCalendarCellActive(cell, isActive) {
+    if (!cell) return;
+    const tab = isActive ? '0' : '-1';
+    cell.querySelectorAll('button.cal-date, button.cal-item, button.cal-more').forEach((btn) => {
+      btn.setAttribute('tabindex', tab);
+    });
+    const spanDate = cell.querySelector('span.cal-date');
+    if (spanDate) {
+      const hasItems = cell.querySelector('button.cal-item') !== null;
+      if (!hasItems && isActive) spanDate.setAttribute('tabindex', '0');
+      else spanDate.removeAttribute('tabindex');
+    }
+  }
+
+  function updateCalendarActiveDayInPlace(nextKey) {
+    const nextCell = app.querySelector(`.cal-day[data-day="${CSS.escape(nextKey)}"]`);
+    if (!nextCell) return false;
+    if (calActiveDay && calActiveDay !== nextKey) {
+      setCalendarCellActive(app.querySelector(`.cal-day[data-day="${CSS.escape(calActiveDay)}"]`), false);
+    }
+    setCalendarCellActive(nextCell, true);
+    calActiveDay = nextKey;
+    return true;
+  }
+
+  function patchCalendarDayCell(day) {
+    const existing = app.querySelector(`.cal-day[data-day="${CSS.escape(day)}"]`);
+    if (!existing) return false;
+    const currentTime = ctx.now();
+    const today = new Date(currentTime);
+    const { year, month } = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+    const html = calendarDayCell({
+      reminders: ctx.getReminders(),
+      now: currentTime,
+      year,
+      month,
+      showBanished: !!ctx.getSettings().showBanished,
+      expandedDay: calExpanded,
+      activeDay: calActiveDay,
+      day,
+    });
+    if (!html) return false;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html.trim();
+    const nextEl = tpl.content.firstElementChild;
+    if (!nextEl) return false;
+    existing.replaceWith(nextEl);
+    return true;
+  }
+
+  function focusCalendarDay(key) {
+    const cell = app.querySelector(`.cal-day[data-day="${CSS.escape(key)}"]`);
+    if (!cell) return;
+    cell.querySelector('button.cal-date, button.cal-item, .cal-date[tabindex]')
+      ?.focus({ preventScroll: true });
+  }
+
+  function moveCalendarActiveDay(nextKey) {
+    const [y, m] = nextKey.split('-').map(Number);
+    const today = new Date(ctx.now());
+    const cur = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+    if (y === cur.year && (m - 1) === cur.month && updateCalendarActiveDayInPlace(nextKey)) {
+      focusCalendarDay(nextKey);
+      return;
+    }
+    if (y !== cur.year || (m - 1) !== cur.month) {
+      calMonth = { year: y, month: m - 1 };
+      calExpanded = null;
+    }
+    calActiveDay = nextKey;
+    ctx.render();
+    focusCalendarDay(nextKey);
+  }
+
+  /** Previous/Next step the shown month by `delta`; Today (delta null) returns to the current month (16.1). */
+  function moveCalendar(delta, focusSelector) {
+    const today = new Date(ctx.now());
+    const base = calMonth ?? { year: today.getFullYear(), month: today.getMonth() };
+    const d = delta === null ? today : new Date(base.year, base.month + delta, 1);
+    calMonth = { year: d.getFullYear(), month: d.getMonth() };
+    calExpanded = null;
+    calActiveDay = delta === null ? dayKey(today) : null;
+    ctx.render();
+    app.querySelector(focusSelector)?.focus({ preventScroll: true });
+  }
+
+  /** Empty-area selection of a Day_Cell dated today or later opens Summon for that day (16.4). */
+  function summonOnDay(key) {
+    const [y, m, d] = key.split('-').map(Number);
+    const day = new Date(y, m - 1, d);
+    const currentTime = ctx.now();
+    if (!Number.isFinite(day.getTime()) || key < dayKey(currentTime)) return;
+    updateCalendarActiveDayInPlace(key);
+    calActiveDay = key;
+    ctx.openSummonSheet({
+      summonAt: { day: key, dueAt: newReminderTimeFor(day, currentTime) },
+    });
+  }
+
+  // Keyboard: ARIA grid navigation across Calendar days with roving tabindex.
+  app.addEventListener('keydown', (e) => {
+    const cell = e.target.closest?.('.cal-day[data-day]');
+    if (!cell || !cell.closest('.cal-grid')) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const key = cell.dataset.day;
+    let next = null;
+    switch (e.key) {
+      case 'ArrowLeft': next = stepCalendarDay(key, -1); break;
+      case 'ArrowRight': next = stepCalendarDay(key, 1); break;
+      case 'ArrowUp': next = stepCalendarDay(key, -7); break;
+      case 'ArrowDown': next = stepCalendarDay(key, 7); break;
+      case 'Home': next = rowBoundaryDay(key, 'start'); break;
+      case 'End': next = rowBoundaryDay(key, 'end'); break;
+      case 'PageUp': next = shiftMonthDay(key, -1); break;
+      case 'PageDown': next = shiftMonthDay(key, 1); break;
+      default: return;
+    }
+    e.preventDefault();
+    moveCalendarActiveDay(next);
+  });
+
+  function handleAction(action, el) {
+    switch (action) {
+      case 'cal-day':
+        summonOnDay(el.dataset.day);
+        return true;
+      case 'cal-prev':
+        moveCalendar(-1, '[data-action="cal-prev"]');
+        return true;
+      case 'cal-next':
+        moveCalendar(1, '[data-action="cal-next"]');
+        return true;
+      case 'cal-today':
+        moveCalendar(null, '[data-action="cal-today"]');
+        return true;
+      case 'cal-more': {
+        const day = el.dataset.day;
+        const prevActive = calActiveDay;
+        const prevExpanded = calExpanded;
+        calActiveDay = day;
+        calExpanded = calExpanded === day ? null : day;
+        if (prevActive && prevActive !== day && prevActive !== prevExpanded) {
+          setCalendarCellActive(app.querySelector(`.cal-day[data-day="${CSS.escape(prevActive)}"]`), false);
+        }
+        if (prevExpanded && prevExpanded !== day) {
+          patchCalendarDayCell(prevExpanded);
+        }
+        if (!patchCalendarDayCell(day)) ctx.render();
+        app.querySelector(`.cal-more[data-day="${CSS.escape(day)}"]`)?.focus({ preventScroll: true });
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  function onEditFromCell(el) {
+    const calCell = el.closest?.('.cal-day[data-day]');
+    if (!calCell) return;
+    updateCalendarActiveDayInPlace(calCell.dataset.day);
+    calActiveDay = calCell.dataset.day;
+  }
+
+  function reset() {
+    calMonth = null;
+    calExpanded = null;
+    calActiveDay = null;
+  }
+
+  return {
+    render,
+    handleAction,
+    onEditFromCell,
+    reset,
+  };
+}

@@ -331,3 +331,575 @@ export function pagesView({ pages, openPageId, expanded = new Set(), reminders =
   const page = openPageId ? pages.find((p) => p.id === openPageId) : null;
   return page ? pageEditor(pages, page, reminders, now) : pagesList(pages, expanded);
 }
+
+// Typing never re-renders the editor: input events write straight into `pages` and a debounced
+// save follows. Only structural edits (insert, delete, move, prefix conversion) re-render, and they
+// put the caret back explicitly. 13.8 asks for a save within 1 s of the last keystroke.
+const PAGE_SAVE_MS = 500;
+
+export function createPagesController(ctx) {
+  const { app } = ctx;
+  let openPageId = null; // Grimoire page open in the editor; null shows the page list (13.1)
+  const pageTreeOpen = new Set(); // Page_Tree rows whose sub-pages are shown (14.2), kept across re-renders
+  let pageSaveTimer = 0;
+  let composing = false; // an IME composition is in progress; no re-render or conversion until it ends
+
+  function setPageStatus(text) {
+    const status = app.querySelector('#pg-status');
+    if (status) status.textContent = text;
+  }
+
+  function flushPageSave() {
+    if (!pageSaveTimer) return;
+    clearTimeout(pageSaveTimer);
+    pageSaveTimer = 0;
+    setPageStatus(ctx.persistPages() ? 'Saved' : 'Not saved');
+  }
+
+  function schedulePageSave() {
+    clearTimeout(pageSaveTimer);
+    pageSaveTimer = setTimeout(flushPageSave, PAGE_SAVE_MS);
+    setPageStatus('Saving…');
+  }
+
+  function cancelPageSave() {
+    clearTimeout(pageSaveTimer);
+    pageSaveTimer = 0;
+  }
+
+  const openPage = () => ctx.getPages().find((p) => p.id === openPageId) ?? null;
+
+  /**
+   * Replaces the open page with `change(page)` and schedules a save. updatedAt uses the app clock
+   * now(), which follows demo time travel, so it stays consistent with createdAt from newPage(now()).
+   */
+  function updateOpenPage(change) {
+    const page = openPage();
+    if (!page) return null;
+    const next = { ...change(page), updatedAt: new Date(ctx.now()).toISOString() };
+    ctx.setPages(ctx.getPages().map((p) => (p.id === page.id ? next : p)));
+    schedulePageSave();
+    return next;
+  }
+
+  const newTextBlock = (text = '') => ({ id: ctx.newId(), kind: 'text', text });
+  const blockText = (el) => el.textContent.replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, ' ');
+  const blockEl = (id) => app.querySelector(`.pg-blocks [data-block="${CSS.escape(id)}"]:is(.pg-text, .pg-solid)`);
+
+  /** Selection start/end as text offsets inside `el`, or null when the selection is elsewhere. */
+  function caretRange(el) {
+    const sel = window.getSelection();
+    if (!sel?.rangeCount || !el.contains(sel.anchorNode)) return null;
+    const range = sel.getRangeAt(0);
+    const measure = (node, offset) => {
+      const pre = document.createRange();
+      pre.selectNodeContents(el);
+      pre.setEnd(node, offset);
+      return pre.toString().length;
+    };
+    return { start: measure(range.startContainer, range.startOffset), end: measure(range.endContainer, range.endOffset) };
+  }
+
+  /** Focus `el` (a .pg-text) with a collapsed caret at text offset `offset` (Infinity = end). */
+  function setCaret(el, offset) {
+    el.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    const text = el.firstChild; // views and normalizeBlock leave at most one text node
+    if (text?.nodeType === Node.TEXT_NODE) range.setStart(text, Math.max(0, Math.min(text.length, offset)));
+    else range.setStart(el, 0);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    el.scrollIntoView({ block: 'nearest' });
+  }
+
+  function focusBlock(id, offset = Infinity) {
+    const el = id && blockEl(id);
+    if (!el) return;
+    if (el.matches('.pg-text')) setCaret(el, offset);
+    else el.focus();
+  }
+
+  /** Re-render after a structural edit, then run `focus` unless a dialog or the overlay took focus. */
+  function renderPage(focus) {
+    ctx.render();
+    if (ctx.getEditingId() || app.querySelector('.overlay')) return;
+    focus();
+  }
+
+  /** Keeps a contenteditable plain text: anything other than a text node is flattened (pasted or dropped HTML). */
+  function normalizeBlock(el) {
+    if (!el.children.length && el.childNodes.length <= 1) return;
+    const caret = caretRange(el);
+    el.textContent = blockText(el);
+    if (caret) setCaret(el, caret.end);
+  }
+
+  /** Typing in a block: store the text, then apply a `# `, `## `, `[] ` or `---` prefix (13.6). */
+  function onBlockInput(el) {
+    normalizeBlock(el);
+    const id = el.dataset.block;
+    const text = blockText(el);
+    let converted = null;
+    const page = updateOpenPage((p) => ({
+      ...p,
+      blocks: p.blocks.map((b) => {
+        if (b.id !== id) return b;
+        const typed = { ...b, text };
+        if (composing) return typed;
+        const next = convertPrefix(typed);
+        if (next.kind !== typed.kind) converted = next;
+        return next;
+      }),
+    }));
+    if (!page || !converted) return;
+    const caret = caretRange(el);
+    if (converted.kind !== 'divider') {
+      const removed = text.length - converted.text.length;
+      renderPage(() => focusBlock(id, Math.max(0, (caret?.end ?? removed) - removed)));
+      return;
+    }
+    // A divider holds no text, so the caret moves on: to the next block, or a new one at the end.
+    const index = page.blocks.findIndex((b) => b.id === id);
+    let nextId = page.blocks[index + 1]?.id;
+    if (!nextId) {
+      const fresh = newTextBlock();
+      nextId = fresh.id;
+      updateOpenPage((p) => ({ ...p, blocks: insertBlockAfter(p.blocks, index, fresh) }));
+    }
+    renderPage(() => focusBlock(nextId, 0));
+  }
+
+  /** Removes a block (not the last one left) and focuses the end of the previous block (13.5). */
+  function removeBlock(id) {
+    const page = openPage();
+    if (!page) return;
+    const index = page.blocks.findIndex((b) => b.id === id);
+    if (index === -1) return;
+    if (page.blocks.length === 1) {
+      // The page keeps one block: clearing it is the closest thing to deleting it.
+      updateOpenPage((p) => ({ ...p, blocks: [{ id, kind: 'text', text: '' }] }));
+      renderPage(() => focusBlock(id, 0));
+      return;
+    }
+    const target = index > 0 ? page.blocks[index - 1].id : page.blocks[1].id;
+    updateOpenPage((p) => ({ ...p, blocks: deleteBlock(p.blocks, id) }));
+    renderPage(() => focusBlock(target, index > 0 ? Infinity : 0));
+  }
+
+  /** Move up/down (13.7). `refocus` puts focus back on the moved block or the pressed control. */
+  function shiftBlock(id, dir, refocus) {
+    if (dir !== 'up' && dir !== 'down') return;
+    const page = openPage();
+    if (!page) return;
+    const before = page.blocks.map((b) => b.id).join();
+    const blocks = moveBlock(page.blocks, id, dir);
+    if (blocks.map((b) => b.id).join() === before) return; // already at the edge
+    updateOpenPage((p) => ({ ...p, blocks }));
+    renderPage(refocus);
+    ctx.announce(`Block moved ${dir}.`);
+  }
+
+  /** Enter in a text block: split at the caret; at the end this inserts an empty text block (13.4). */
+  function splitBlock(el) {
+    const id = el.dataset.block;
+    const text = blockText(el);
+    const caret = caretRange(el) ?? { start: text.length, end: text.length };
+    const fresh = newTextBlock(text.slice(caret.end));
+    const page = updateOpenPage((p) => {
+      const index = p.blocks.findIndex((b) => b.id === id);
+      const blocks = p.blocks.map((b) => (b.id === id ? { ...b, text: text.slice(0, caret.start) } : b));
+      return { ...p, blocks: insertBlockAfter(blocks, index, fresh) };
+    });
+    if (page) renderPage(() => focusBlock(fresh.id, 0));
+  }
+
+  function insertTextBlockAfter(id) {
+    const fresh = newTextBlock();
+    const page = updateOpenPage((p) => ({
+      ...p, blocks: insertBlockAfter(p.blocks, p.blocks.findIndex((b) => b.id === id), fresh),
+    }));
+    if (page) renderPage(() => focusBlock(fresh.id, 0));
+  }
+
+  /** Title must be 1–120 characters (13.2). Returns the trimmed value, or null while invalid. */
+  function checkTitle(input) {
+    const value = input.value.trim();
+    const ok = value.length >= 1 && value.length <= TITLE_MAX;
+    if (ok) input.removeAttribute('aria-invalid');
+    else input.setAttribute('aria-invalid', 'true');
+    const error = app.querySelector('#pg-title-error');
+    if (error) error.hidden = ok;
+    return ok ? value : null;
+  }
+
+  /**
+   * Summon as ghost saved (23.2): the to-do block becomes a Ghost_Block linked to the new reminder.
+   * A block that was deleted or changed kind while the form was open is left alone.
+   */
+  function linkGhostBlock({ pageId, blockId }, reminderId) {
+    const pages = ctx.getPages();
+    const page = pages.find((p) => p.id === pageId);
+    if (!page?.blocks.some((b) => b.id === blockId && b.kind === 'todo')) return;
+    cancelPageSave(); // persistPages below writes every pending edit too
+    const next = { ...page, blocks: toGhostBlock(page.blocks, blockId, reminderId), updatedAt: new Date(ctx.now()).toISOString() };
+    ctx.setPages(pages.map((p) => (p.id === pageId ? next : p)));
+    ctx.persistPages();
+    ctx.announce('The to-do rose as a ghost.');
+  }
+
+  /** Summon as ghost (23.2): opens the Summon form titled with the to-do text. Cancel changes nothing. */
+  function summonFromBlock(blockId) {
+    const page = openPage();
+    const block = page?.blocks.find((b) => b.id === blockId && b.kind === 'todo');
+    if (!block) return;
+    flushPageSave();
+    ctx.openSummonSheet({
+      summonBlock: { pageId: page.id, blockId, title: (block.text ?? '').trim().slice(0, 80) },
+    });
+  }
+
+  /** Where the caret is in the editor, so a timed re-render can put it back. */
+  function editorFocus() {
+    const el = document.activeElement;
+    if (ctx.getView() !== 'pages' || !el || !app.contains(el)) return null;
+    if (el.id === 'pg-title') return { title: el.value, start: el.selectionStart, end: el.selectionEnd };
+    if (el.matches('.pg-text')) return { block: el.dataset.block, offset: caretRange(el)?.end ?? Infinity };
+    if (el.matches('.pg-solid')) return { block: el.dataset.block, offset: 0 };
+    if (el.id === 'pg-parent') return { selector: '#pg-parent' };
+    // Tree, breadcrumb and sub-page buttons (14.1–14.3) are found again by action and page id.
+    if (el.matches('button[data-action^="pg-"]')) {
+      // Block controls (move, delete, Summon as ghost) are found again by block id and direction.
+      const attr = (name) => (el.dataset[name] ? `[data-${name}="${CSS.escape(el.dataset[name])}"]` : '');
+      return { selector: `button[data-action="${CSS.escape(el.dataset.action)}"]${attr('page')}${attr('block')}${attr('dir')}` };
+    }
+    return null;
+  }
+
+  function restoreEditorFocus(f) {
+    if (f.block) {
+      focusBlock(f.block, f.offset);
+      return;
+    }
+    if (f.selector) {
+      app.querySelector(f.selector)?.focus({ preventScroll: true });
+      return;
+    }
+    const input = app.querySelector('#pg-title');
+    if (!input) return;
+    input.value = f.title;
+    checkTitle(input);
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(f.start, f.end);
+  }
+
+  function newGrimoirePage() {
+    const page = newPage(ctx.now(), ctx.newId());
+    ctx.setPages([...ctx.getPages(), page]);
+    ctx.persistPages();
+    openPageId = page.id;
+    ctx.render();
+    if (ctx.getEditingId() || app.querySelector('.overlay')) return;
+    const title = app.querySelector('#pg-title');
+    title?.focus({ preventScroll: true });
+    title?.select();
+  }
+
+  function openGrimoirePage(id) {
+    if (!ctx.getPages().some((p) => p.id === id)) return;
+    flushPageSave();
+    openPageId = id;
+    ctx.render();
+    if (ctx.getEditingId() || app.querySelector('.overlay')) return;
+    window.scrollTo(0, 0);
+    app.querySelector('#view-title')?.focus({ preventScroll: true });
+  }
+
+  /** Add sub-page (14.1): a child of the open page, which then lists it under Sub-pages. */
+  function newGrimoireSubPage() {
+    const parent = openPage();
+    if (!parent) return;
+    flushPageSave();
+    const page = newPage(ctx.now(), ctx.newId(), parent.id);
+    ctx.setPages([...ctx.getPages(), page]);
+    ctx.persistPages();
+    pageTreeOpen.add(parent.id);
+    openPageId = page.id;
+    ctx.render();
+    if (ctx.getEditingId() || app.querySelector('.overlay')) return;
+    window.scrollTo(0, 0);
+    const title = app.querySelector('#pg-title');
+    title?.focus({ preventScroll: true });
+    title?.select();
+    ctx.announce(`Sub-page added under “${parent.title}”.`);
+  }
+
+  /** Shows or hides the sub-pages of one Page_Tree row (14.2) in place without rebuilding the tree. */
+  function togglePageTree(id) {
+    const pages = ctx.getPages();
+    if (!pages.some((p) => p.id === id)) return;
+    if (pageTreeOpen.has(id)) pageTreeOpen.delete(id);
+    else pageTreeOpen.add(id);
+    const btn = app.querySelector(`[data-action="pg-toggle"][data-page="${CSS.escape(id)}"]`);
+    const sub = pageTreeSublist(pages, id, pageTreeOpen);
+    if (!btn || !sub) {
+      ctx.render();
+      app.querySelector(`[data-action="pg-toggle"][data-page="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const li = btn.closest('li');
+    const existingSub = li?.querySelector(`:scope > #pg-sub-${CSS.escape(id)}`) ?? app.querySelector(`#pg-sub-${CSS.escape(id)}`);
+    btn.setAttribute('aria-expanded', String(sub.open));
+    btn.setAttribute('aria-label', sub.ariaLabel);
+    if (sub.open) {
+      if (existingSub) existingSub.outerHTML = sub.html;
+      else li?.insertAdjacentHTML('beforeend', sub.html);
+    } else {
+      existingSub?.remove();
+    }
+    btn.focus({ preventScroll: true });
+  }
+
+  /** Move under (14.4). A rejected move changes nothing and says why. */
+  function moveGrimoirePage(select) {
+    const page = openPage();
+    if (!page) return;
+    const target = select.value === '' ? null : select.value;
+    if ((page.parentId ?? null) === target) return;
+    const pages = ctx.getPages();
+    const error = app.querySelector('#pg-move-error');
+    if (!canMovePage(pages, page.id, target)) {
+      select.value = page.parentId ?? '';
+      const msg = 'A page cannot hide inside itself.';
+      if (error) { error.textContent = msg; error.hidden = false; }
+      ctx.announce(msg);
+      return;
+    }
+    cancelPageSave(); // persistPages below writes every pending edit too
+    const nextPages = movePage(pages, page.id, target, ctx.now());
+    ctx.setPages(nextPages);
+    ctx.persistPages();
+    if (target) pageTreeOpen.add(target);
+    ctx.render();
+    if (ctx.getEditingId() || app.querySelector('.overlay')) return;
+    app.querySelector('#pg-parent')?.focus({ preventScroll: true });
+    const parent = target && nextPages.find((p) => p.id === target);
+    ctx.announce(parent ? `Moved under “${parent.title}”.` : 'Moved to the top level.');
+  }
+
+  function closeGrimoirePage() {
+    const id = openPageId;
+    flushPageSave();
+    // Expand the ancestors so focus can return to this page's row in the tree.
+    if (id) breadcrumb(ctx.getPages(), id).slice(0, -1).forEach((p) => pageTreeOpen.add(p.id));
+    openPageId = null;
+    ctx.render();
+    if (ctx.getEditingId() || app.querySelector('.overlay')) return;
+    (app.querySelector(`.pg-item[data-page="${CSS.escape(id ?? '')}"]`) ?? app.querySelector('#view-title'))
+      ?.focus({ preventScroll: true });
+  }
+
+  /** Delete page: the page and every descendant go, with an Undo_Toast (13.12, 4.1, 4.2). */
+  function deleteGrimoirePage() {
+    const page = openPage();
+    if (!page) return;
+    cancelPageSave(); // the save inside the action writes every pending edit too
+    const pages = ctx.getPages();
+    const doomed = new Set([page.id, ...descendants(pages, page.id)]);
+    ctx.withUndo(`Deleted “${page.title}”.`, () => {
+      ctx.setPages(ctx.getPages().filter((p) => !doomed.has(p.id)));
+      ctx.persistPages();
+    });
+    openPageId = null;
+    ctx.render();
+    if (!ctx.getEditingId() && !app.querySelector('.overlay')) app.querySelector('#view-title')?.focus({ preventScroll: true });
+  }
+
+  app.addEventListener('input', (e) => {
+    const el = e.target;
+    if (!el.closest?.('.pg-editor')) return;
+    if (el.matches('.pg-text')) onBlockInput(el);
+    else if (el.id === 'pg-title') {
+      const title = checkTitle(el);
+      if (title !== null) {
+        updateOpenPage((p) => ({ ...p, title }));
+        ctx.syncTitle();
+        const heading = app.querySelector('#view-title');
+        if (heading) heading.textContent = title;
+      }
+    }
+  });
+
+  app.addEventListener('change', (e) => {
+    const el = e.target;
+    if (!el.closest?.('.pg-editor')) return;
+    if (el.id === 'pg-parent') {
+      moveGrimoirePage(el);
+      return;
+    }
+    if (el.matches('.pg-check')) {
+      const id = el.dataset.block;
+      updateOpenPage((p) => ({ ...p, blocks: p.blocks.map((b) => (b.id === id ? { ...b, checked: el.checked } : b)) }));
+      el.closest('.pg-block')?.classList.toggle('is-checked', el.checked);
+    } else if (el.name === 'pg-icon' && PAGE_ICONS.includes(el.value)) {
+      updateOpenPage((p) => ({ ...p, icon: el.value }));
+      const current = app.querySelector('.pg-icon-current');
+      if (current) current.textContent = el.value;
+    }
+  });
+
+  app.addEventListener('keydown', (e) => {
+    const el = e.target;
+    if (!el.closest?.('.pg-editor') || e.isComposing || e.keyCode === 229) return;
+    if (el.id === 'pg-title') {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = openPage()?.blocks[0];
+        if (first) focusBlock(first.id, 0);
+      }
+      return;
+    }
+    const isText = el.matches('.pg-text');
+    if (!isText && !el.matches('.pg-solid')) return;
+    const id = el.dataset.block;
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const offset = isText ? (caretRange(el)?.end ?? 0) : 0;
+      shiftBlock(id, e.key === 'ArrowUp' ? 'up' : 'down', () => focusBlock(id, offset));
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault(); // blocks are single paragraphs
+      if (e.shiftKey) return;
+      if (isText) splitBlock(el);
+      else insertTextBlockAfter(id);
+      return;
+    }
+    if (e.key === 'Backspace' || (!isText && e.key === 'Delete')) {
+      if (isText && blockText(el) !== '') return;
+      if ((openPage()?.blocks.length ?? 0) < 2 && isText) return;
+      e.preventDefault();
+      removeBlock(id);
+    }
+  });
+
+  // Paste as plain text on one line; HTML never reaches the stored block.
+  app.addEventListener('paste', (e) => {
+    const el = e.target.closest?.('.pg-text');
+    if (!el) return;
+    e.preventDefault();
+    const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/[\r\n]+/g, ' ');
+    if (!text) return;
+    if (!document.execCommand?.('insertText', false, text)) {
+      const sel = window.getSelection();
+      if (!sel?.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(document.createTextNode(text));
+      range.collapse(false);
+      onBlockInput(el);
+    }
+  });
+  app.addEventListener('drop', (e) => {
+    if (e.target.closest?.('.pg-text')) e.preventDefault();
+  });
+
+  app.addEventListener('compositionstart', () => { composing = true; });
+  app.addEventListener('compositionend', (e) => {
+    composing = false;
+    const el = e.target.closest?.('.pg-text');
+    if (el) onBlockInput(el);
+  });
+
+  app.addEventListener('focusout', (e) => {
+    const el = e.target;
+    if (!el.closest?.('.pg-editor')) return;
+    if (el.id === 'pg-title' && checkTitle(el) === null) {
+      const restored = openPage()?.title ?? DEFAULT_PAGE_TITLE ?? 'Untitled grimoire';
+      el.value = restored; // an empty title reverts to the last valid one
+      checkTitle(el);
+      ctx.syncTitle();
+      const heading = app.querySelector('#view-title');
+      if (heading) heading.textContent = restored;
+    }
+    flushPageSave();
+  });
+
+  // Never lose the last keystrokes when the tab closes or goes to the background.
+  window.addEventListener('pagehide', flushPageSave);
+  window.addEventListener('beforeunload', flushPageSave);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushPageSave(); });
+
+  function handleAction(action, el) {
+    switch (action) {
+      case 'pg-new':
+        newGrimoirePage();
+        return true;
+      case 'pg-open':
+        openGrimoirePage(el.dataset.page);
+        return true;
+      case 'pg-back':
+        closeGrimoirePage();
+        return true;
+      case 'pg-new-sub':
+        newGrimoireSubPage();
+        return true;
+      case 'pg-toggle':
+        togglePageTree(el.dataset.page);
+        return true;
+      case 'pg-delete':
+        deleteGrimoirePage();
+        return true;
+      case 'pg-move': {
+        const { block, dir } = el.dataset;
+        shiftBlock(block, dir, () => app.querySelector(
+          `[data-action="pg-move"][data-dir="${dir}"][data-block="${CSS.escape(block)}"]`)?.focus({ preventScroll: true }));
+        return true;
+      }
+      case 'pg-del-block':
+        removeBlock(el.dataset.block);
+        return true;
+      case 'pg-summon':
+        summonFromBlock(el.dataset.block);
+        return true;
+      case 'pg-add-block':
+        // An unknown id makes insertTextBlockAfter start the list, so an empty page still gets a block.
+        insertTextBlockAfter(openPage()?.blocks.at(-1)?.id ?? null);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  function reset() {
+    cancelPageSave();
+    openPageId = null;
+    pageTreeOpen.clear();
+    composing = false;
+  }
+
+  return {
+    render: (currentTime) => pagesView({
+      pages: ctx.getPages(),
+      openPageId,
+      expanded: pageTreeOpen,
+      reminders: ctx.getReminders(),
+      now: currentTime,
+    }),
+    handleAction,
+    flushSave: flushPageSave,
+    cancelSave: cancelPageSave,
+    isComposing: () => composing,
+    getOpenPage: openPage,
+    closeOpenPage: () => { openPageId = null; },
+    syncOpenPage: () => {
+      if (openPageId && !ctx.getPages().some((p) => p.id === openPageId)) openPageId = null;
+    },
+    linkGhostBlock,
+    captureFocus: editorFocus,
+    restoreFocus: restoreEditorFocus,
+    reset,
+  };
+}

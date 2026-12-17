@@ -351,9 +351,10 @@ describe('Regression guardrails against full-app rebuilds in src/main.js', () =>
     expect(mainSource).toContain('const SEARCH_DEBOUNCE_MS = 150;');
 
     // moveBoardCard closes open menus via toggleDisclosure instead of render()
-    const boardMoveBlock = mainSource.slice(
-      mainSource.indexOf('function moveBoardCard('),
-      mainSource.indexOf('function boardFocus('),
+    const boardViewSource = readFileSync(resolve(process.cwd(), 'src/views/board.js'), 'utf8');
+    const boardMoveBlock = boardViewSource.slice(
+      boardViewSource.indexOf('function moveBoardCard('),
+      boardViewSource.indexOf('function boardFocus('),
     );
     expect(boardMoveBlock).toContain("if (to === 'Banished')");
     const banishedBranch = boardMoveBlock.slice(
@@ -364,11 +365,11 @@ describe('Regression guardrails against full-app rebuilds in src/main.js', () =>
     expect(banishedBranch).not.toContain('render()');
 
     // case 'board-menu' lazily mounts moveMenuPanel and wires aria-controls before toggleDisclosure
-    const boardMenuCase = mainSource.slice(
-      mainSource.indexOf("case 'board-menu':"),
-      mainSource.indexOf("case 'board-move':"),
+    const boardMenuCase = boardViewSource.slice(
+      boardViewSource.indexOf("case 'board-menu':"),
+      boardViewSource.indexOf("case 'board-move':"),
     );
-    expect(boardMenuCase).toContain('board.moveMenuPanel(');
+    expect(boardMenuCase).toContain('moveMenuPanel(');
     expect(boardMenuCase).toContain("el.setAttribute('aria-controls', menuId)");
     expect(boardMenuCase).toContain('toggleDisclosure(el, { open: true, root: app })');
     expect(boardMenuCase).not.toContain('render()');

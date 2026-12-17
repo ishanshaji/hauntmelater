@@ -16,7 +16,18 @@ const OFF_INITIAL_MODULES = [
   './pages.js',
   './views/pages.js',
   './views/games.js',
+  './views/settings.js',
+  './views/graveyard.js',
+  './views/onboarding.js',
   './arcade.js',
+];
+
+const GRAVEYARD_ONLY_HELPERS = [
+  'tombstoneSvg',
+  'epitaph',
+  'graveyardStats',
+  'formatBanishedDate',
+  'resurrectDraft',
 ];
 
 const SPLIT_STYLESHEETS = [
@@ -29,7 +40,7 @@ const SPLIT_STYLESHEETS = [
 ];
 
 describe('Dynamic route code-splitting and split view CSS', () => {
-  it('src/main.js has no static imports for off-initial-route modules or split stylesheets', () => {
+  it('src/main.js has no static imports for off-initial-route modules, Graveyard helpers, or split stylesheets', () => {
     const staticImportLines = mainSource
       .split('\n')
       .filter((line) => /^\s*import\b/.test(line));
@@ -41,20 +52,26 @@ describe('Dynamic route code-splitting and split view CSS', () => {
       expect(staticImportsBlock, `Found forbidden static import of ${specifier} in src/main.js`).not.toMatch(staticPattern);
     }
 
+    for (const helper of GRAVEYARD_ONLY_HELPERS) {
+      expect(staticImportsBlock, `Found forbidden Graveyard-only static import ${helper} in src/main.js`).not.toMatch(
+        new RegExp(`\\b${helper}\\b`),
+      );
+    }
+
     expect(staticImportsBlock).not.toMatch(/['"]\.\/styles\/[^'"]+\.css['"]/);
   });
 
-  it('src/main.js loads off-initial-route features via dynamic import()', () => {
+  it('src/main.js loads off-initial-route controllers and tools via dynamic import()', () => {
     const requiredDynamicImports = [
       './views/calendar.js',
       './views/board.js',
       './views/pages.js',
       './views/games.js',
-      './arcade.js',
+      './views/settings.js',
+      './views/graveyard.js',
+      './views/onboarding.js',
       './backup.js',
       './ics.js',
-      './styles/settings.css',
-      './styles/graveyard.css',
     ];
     for (const specifier of requiredDynamicImports) {
       const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -62,6 +79,13 @@ describe('Dynamic route code-splitting and split view CSS', () => {
         new RegExp(`import\\(\\s*['"]${escaped}['"]\\s*\\)`),
       );
     }
+
+    const settingsSource = readFileSync(resolve(root, 'src/views/settings.js'), 'utf8');
+    expect(settingsSource).toMatch(/import\s+['"]\.\.\/styles\/settings\.css['"]/);
+    expect(settingsSource).toMatch(/from\s+['"]\.\.\/arcade\.js['"]/);
+
+    const graveyardSource = readFileSync(resolve(root, 'src/views/graveyard.js'), 'utf8');
+    expect(graveyardSource).toMatch(/import\s+['"]\.\.\/styles\/graveyard\.css['"]/);
   });
 
   it('extracts off-initial-route CSS into src/styles/*.css and removes those sections from src/style.css', () => {
