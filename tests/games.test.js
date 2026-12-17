@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import {
   GRID_CELLS, spawnSequence, banishScore, banishGridMove, banishKeyCell, banishHelpText,
 } from '../src/games/banish.js';
-import { playBanish, SPAWN_MS, BANISH_MS } from '../src/views/games.js';
+import { playBanish, playTyping, SPAWN_MS, BANISH_MS } from '../src/views/games.js';
 import { getFocusableElements } from '../src/a11y-dialog.js';
 import { canTriggerSummonKey } from '../src/logic.js';
 import {
@@ -179,6 +179,7 @@ function installBanishDom() {
       this.hidden = false;
       this.inert = false;
       this.id = '';
+      this.value = '';
       this.textContent = '';
       this._innerHTML = '';
       this.isConnected = false;
@@ -223,6 +224,13 @@ function installBanishDom() {
       if (name === 'disabled') return this.disabled ? '' : null;
       if (name === 'id') return this.id || null;
       return this._attrs.has(name) ? this._attrs.get(name) : null;
+    }
+
+    removeAttribute(name) {
+      this._attrs.delete(name);
+      if (name === 'hidden') this.hidden = false;
+      else if (name === 'disabled') this.disabled = false;
+      else if (name === 'id') this.id = '';
     }
 
     append(...nodes) {
@@ -327,6 +335,13 @@ function installBanishDom() {
         for (const fn of cur._listeners.get('click') ?? []) fn(event);
         cur = cur.parentNode;
       }
+    }
+
+    input(value) {
+      if (this.disabled) return;
+      this.value = value;
+      const event = { target: this, preventDefault() {}, stopPropagation() {} };
+      for (const fn of this._listeners.get('input') ?? []) fn(event);
     }
 
     focus() {
@@ -688,5 +703,145 @@ describe('Typing_Exorcism logic', () => {
     expect(typingScore('Pay rent', 200)).toBe(480); // clamped to 1 s
     expect(typingScore('', 4000)).toBe(0);
     expect(typingScore('Pay rent', NaN)).toBe(0);
+  });
+});
+
+describe('playTyping DOM accessibility and untimed mode', () => {
+  let dom;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    dom?.restore();
+    dom = null;
+  });
+
+  it('supports untimed mode toggle, preserves remaining time, announces changes, and scores wins', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    dom = installBanishDom();
+
+    const title = 'Pay rent'; // typingSeconds('Pay rent') === 14s
+    const promise = playTyping({ title });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const untimedBtn = root.querySelector('[data-ref="untimed"]');
+    const timeEl = root.querySelector('[data-ref="time"]');
+    const live = root.querySelector('[data-ref="live"]');
+    const input = root.querySelector('[data-ref="input"]');
+
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(timeEl.textContent).toBe('14s');
+    expect(live.getAttribute('role')).toBe('status');
+
+    // Advance 4s in timed mode, then turn off timer.
+    vi.advanceTimersByTime(4000);
+    untimedBtn.focus();
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+    expect(live.textContent).toBe('Timer off.');
+    expect(dom.doc.activeElement).toBe(untimedBtn);
+
+    // Long idle time does not expire the round while untimed.
+    vi.advanceTimersByTime(60000);
+    expect(input.disabled).toBe(false);
+    expect(root.querySelector('[data-ref="result"]').hidden).toBe(true);
+
+    // Toggle timer back on: resumes with ~10s remaining and announces it.
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(timeEl.textContent).toBe('10s');
+    expect(live.textContent).toBe('Timer on. 10 seconds left.');
+    expect(dom.doc.activeElement).toBe(untimedBtn);
+
+    // Toggle back off and finish typing in untimed mode.
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+    expect(live.textContent).toBe('Timer off.');
+
+    input.input(title);
+    expect(input.disabled).toBe(true);
+    expect(untimedBtn.hidden).toBe(true);
+    expect(root.querySelector('[data-ref="continue"]').hidden).toBe(false);
+    expect(timeEl.textContent).toBe('Off');
+
+    root.querySelector('[data-ref="continue"]').click();
+    const res = await promise;
+    expect(res.result).toBe('win');
+    expect(res.score).toBeGreaterThanOrEqual(0);
+    expect(Number.isInteger(res.score)).toBe(true);
+  });
+
+  it('starts Gentle mode untimed by default and supports re-enabling the doubled timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    dom = installBanishDom();
+
+    const title = 'Pay rent'; // 14s default, 28s doubled in Gentle mode
+    const promise = playTyping({ title, gentle: true });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const untimedBtn = root.querySelector('[data-ref="untimed"]');
+    const timeEl = root.querySelector('[data-ref="time"]');
+    const live = root.querySelector('[data-ref="live"]');
+    const input = root.querySelector('[data-ref="input"]');
+
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+
+    // Advancing 60s does not expire the round in Gentle untimed mode.
+    vi.advanceTimersByTime(60000);
+    expect(input.disabled).toBe(false);
+    expect(root.querySelector('[data-ref="result"]').hidden).toBe(true);
+
+    // Users who want a countdown in Gentle mode can turn the timer back on (28s).
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(timeEl.textContent).toBe('28s');
+    expect(live.textContent).toBe('Timer on. 28 seconds left.');
+
+    // Turn back off and complete the incantation to win.
+    untimedBtn.click();
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(timeEl.textContent).toBe('Off');
+
+    input.input(title);
+    expect(untimedBtn.hidden).toBe(true);
+    expect(root.querySelector('[data-ref="continue"]').hidden).toBe(false);
+
+    root.querySelector('[data-ref="continue"]').click();
+    const res = await promise;
+    expect(res.result).toBe('win');
+    expect(res.score).toBeGreaterThanOrEqual(0);
+  });
+
+  it('hides toggle on timeout loss and resets remaining time and toggle on Retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
+    dom = installBanishDom();
+
+    const title = 'Pay rent'; // 14s
+    const promise = playTyping({ title });
+    const root = dom.doc.body.querySelector('.game-layer');
+    const untimedBtn = root.querySelector('[data-ref="untimed"]');
+    const timeEl = root.querySelector('[data-ref="time"]');
+    const input = root.querySelector('[data-ref="input"]');
+
+    // Let the timer expire.
+    vi.advanceTimersByTime(14000);
+    expect(input.disabled).toBe(true);
+    expect(timeEl.textContent).toBe('0s');
+    expect(untimedBtn.hidden).toBe(true);
+    expect(root.querySelector('[data-ref="retry"]').hidden).toBe(false);
+
+    // Retry resets the clock to full 14s and restores the untimed toggle.
+    root.querySelector('[data-ref="retry"]').click();
+    expect(input.disabled).toBe(false);
+    expect(untimedBtn.hidden).toBe(false);
+    expect(untimedBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(timeEl.textContent).toBe('14s');
+
+    // Advance 2s, complete the incantation, and verify win score.
+    vi.advanceTimersByTime(2000);
+    input.input(title);
+    expect(untimedBtn.hidden).toBe(true);
+    root.querySelector('[data-ref="continue"]').click();
+    await expect(promise).resolves.toEqual({ result: 'win', score: typingScore(title, 2000) });
   });
 });
