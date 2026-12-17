@@ -2109,24 +2109,107 @@ function cancelPageSave() {
   pageSaveTimer = 0;
 }
 
-const openPage = () => pages.find((p) => p.id === openPageId) ?? null;
+let openPageIndex = -1;
+let openPageCachePages = null;
+let openPageCacheId = null;
+
+function findOpenPageIndex() {
+  if (!openPageId) {
+    openPageIndex = -1;
+    openPageCachePages = pages;
+    openPageCacheId = null;
+    return -1;
+  }
+  if (
+    openPageCachePages === pages
+    && openPageCacheId === openPageId
+    && openPageIndex >= 0
+    && openPageIndex < pages.length
+    && pages[openPageIndex]?.id === openPageId
+  ) {
+    return openPageIndex;
+  }
+  openPageIndex = pages.findIndex((p) => p.id === openPageId);
+  openPageCachePages = pages;
+  openPageCacheId = openPageId;
+  return openPageIndex;
+}
+
+const openPage = () => {
+  const idx = findOpenPageIndex();
+  return idx === -1 ? null : pages[idx];
+};
+
+let openBlockPage = null;
+let openBlockId = null;
+let openBlockIndex = -1;
+
+function findOpenBlockIndex(page, id) {
+  if (
+    openBlockPage === page
+    && openBlockId === id
+    && openBlockIndex >= 0
+    && openBlockIndex < page.blocks.length
+    && page.blocks[openBlockIndex]?.id === id
+  ) {
+    return openBlockIndex;
+  }
+  openBlockIndex = page.blocks.findIndex((b) => b.id === id);
+  openBlockPage = page;
+  openBlockId = id;
+  return openBlockIndex;
+}
 
 /**
- * Replaces the open page with `change(page)` and schedules a save. updatedAt uses the app clock
+ * Replaces the open page with `change(page)` in O(1) and schedules a save. updatedAt uses the app clock
  * now(), which follows demo time travel, so it stays consistent with createdAt from newPage(now()).
  */
 function updateOpenPage(change) {
-  const page = openPage();
-  if (!page) return null;
+  const idx = findOpenPageIndex();
+  if (idx === -1) return null;
+  const page = pages[idx];
   const next = { ...change(page), updatedAt: new Date(now()).toISOString() };
-  pages = pages.map((p) => (p.id === page.id ? next : p));
+  pages[idx] = next;
   schedulePageSave();
   return next;
+}
+
+/** Updates a single block on the open page directly in O(1) without cloning `pages` or `blocks`. */
+function updateOpenBlockDirect(id, mutate) {
+  const page = openPage();
+  if (!page) return null;
+  const bIdx = findOpenBlockIndex(page, id);
+  if (bIdx === -1) return null;
+  const block = page.blocks[bIdx];
+  mutate(block, page, bIdx);
+  page.updatedAt = new Date(now()).toISOString();
+  schedulePageSave();
+  return { page, block, index: bIdx };
 }
 
 const newTextBlock = (text = '') => ({ id: newId(), kind: 'text', text });
 const blockText = (el) => el.textContent.replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, ' ');
 const blockEl = (id) => app.querySelector(`.pg-blocks [data-block="${CSS.escape(id)}"]:is(.pg-text, .pg-solid)`);
+const blockRowEl = (blocksEl, id) =>
+  blocksEl.querySelector(`:scope > .pg-block[data-block-id="${CSS.escape(id)}"]`);
+
+function getMountedBlocksEl() {
+  if (!openPageId) return null;
+  const editor = app.querySelector('.pg-editor');
+  if (!editor || editor.dataset.page !== openPageId) return null;
+  return editor.querySelector('.pg-blocks');
+}
+
+function syncBlockOnlyAttr(blocksEl, count) {
+  if (count === 1) {
+    const sole = blocksEl.querySelector('.pg-text');
+    if (sole) sole.setAttribute('data-only', '1');
+    return;
+  }
+  for (const el of blocksEl.querySelectorAll('.pg-text[data-only]')) {
+    el.removeAttribute('data-only');
+  }
+}
 
 /** Selection start/end as text offsets inside `el`, or null when the selection is elsewhere. */
 function caretRange(el) {
@@ -2171,6 +2254,20 @@ function renderPage(focus) {
   focus();
 }
 
+/**
+ * Apply a surgical DOM patch inside `.pg-blocks` for the open page, falling back to full `render()`
+ * if the editor or target row is not mounted. Skips `focus` when a dialog or overlay is active.
+ */
+function patchPageBlocks(patch, focus) {
+  const blocksEl = getMountedBlocksEl();
+  if (!blocksEl || patch(blocksEl) === false) {
+    renderPage(focus);
+    return;
+  }
+  if (editingId || app.querySelector('.overlay')) return;
+  focus?.();
+}
+
 /** Keeps a contenteditable plain text: anything other than a text node is flattened (pasted or dropped HTML). */
 function normalizeBlock(el) {
   if (!el.children.length && el.childNodes.length <= 1) return;
@@ -2187,33 +2284,46 @@ function onBlockInput(el) {
   if (!pg) return;
   const text = blockText(el);
   let converted = null;
-  const page = updateOpenPage((p) => ({
-    ...p,
-    blocks: p.blocks.map((b) => {
-      if (b.id !== id) return b;
-      const typed = { ...b, text };
-      if (composing) return typed;
-      const next = pg.convertPrefix(typed);
-      if (next.kind !== typed.kind) converted = next;
-      return next;
-    }),
-  }));
-  if (!page || !converted) return;
+  const updated = updateOpenBlockDirect(id, (block, page, bIdx) => {
+    block.text = text;
+    if (composing || block.kind !== 'text') return;
+    const next = pg.convertPrefix(block);
+    if (next.kind !== block.kind) {
+      converted = next;
+      page.blocks[bIdx] = next;
+    }
+  });
+  if (!updated || !converted) return;
+  const { page, index } = updated;
   const caret = caretRange(el);
   if (converted.kind !== 'divider') {
     const removed = text.length - converted.text.length;
-    renderPage(() => focusBlock(id, Math.max(0, (caret?.end ?? removed) - removed)));
+    patchPageBlocks((blocksEl) => {
+      const row = blockRowEl(blocksEl, id);
+      if (!row) return false;
+      row.outerHTML = pg.blockRow(converted, { only: page.blocks.length === 1 });
+    }, () => focusBlock(id, Math.max(0, (caret?.end ?? removed) - removed)));
     return;
   }
   // A divider holds no text, so the caret moves on: to the next block, or a new one at the end.
-  const index = page.blocks.findIndex((b) => b.id === id);
   let nextId = page.blocks[index + 1]?.id;
+  let fresh = null;
   if (!nextId) {
-    const fresh = newTextBlock();
+    fresh = newTextBlock();
     nextId = fresh.id;
-    updateOpenPage((p) => ({ ...p, blocks: pg.insertBlockAfter(p.blocks, index, fresh) }));
+    page.blocks = pg.insertBlockAfter(page.blocks, index, fresh);
   }
-  renderPage(() => focusBlock(nextId, 0));
+  patchPageBlocks((blocksEl) => {
+    const row = blockRowEl(blocksEl, id);
+    if (!row) return false;
+    row.outerHTML = pg.blockRow(converted, { only: false });
+    if (fresh) {
+      const dividerRow = blockRowEl(blocksEl, id);
+      if (!dividerRow) return false;
+      dividerRow.insertAdjacentHTML('afterend', pg.blockRow(fresh, { only: false }));
+      syncBlockOnlyAttr(blocksEl, page.blocks.length);
+    }
+  }, () => focusBlock(nextId, 0));
 }
 
 /** Removes a block (not the last one left) and focuses the end of the previous block (13.5). */
@@ -2222,17 +2332,30 @@ function removeBlock(id) {
   if (!pg) return;
   const page = openPage();
   if (!page) return;
-  const index = page.blocks.findIndex((b) => b.id === id);
+  const index = findOpenBlockIndex(page, id);
   if (index === -1) return;
+  const removedBlock = page.blocks[index];
   if (page.blocks.length === 1) {
     // The page keeps one block: clearing it is the closest thing to deleting it.
-    updateOpenPage((p) => ({ ...p, blocks: [{ id, kind: 'text', text: '' }] }));
-    renderPage(() => focusBlock(id, 0));
+    const cleared = { id, kind: 'text', text: '' };
+    updateOpenPage((p) => ({ ...p, blocks: [cleared] }));
+    patchPageBlocks((blocksEl) => {
+      const row = blockRowEl(blocksEl, id);
+      if (!row) return false;
+      row.outerHTML = pg.blockRow(cleared, { only: true });
+      if (removedBlock.kind === 'ghost') refreshDueNodes();
+    }, () => focusBlock(id, 0));
     return;
   }
   const target = index > 0 ? page.blocks[index - 1].id : page.blocks[1].id;
-  updateOpenPage((p) => ({ ...p, blocks: pg.deleteBlock(p.blocks, id) }));
-  renderPage(() => focusBlock(target, index > 0 ? Infinity : 0));
+  const nextPage = updateOpenPage((p) => ({ ...p, blocks: pg.deleteBlock(p.blocks, id) }));
+  patchPageBlocks((blocksEl) => {
+    const row = blockRowEl(blocksEl, id);
+    if (!row) return false;
+    row.remove();
+    if (nextPage && nextPage.blocks.length === 1) syncBlockOnlyAttr(blocksEl, 1);
+    if (removedBlock.kind === 'ghost') refreshDueNodes();
+  }, () => focusBlock(target, index > 0 ? Infinity : 0));
 }
 
 /** Move up/down (13.7). `refocus` puts focus back on the moved block or the pressed control. */
@@ -2242,11 +2365,20 @@ function shiftBlock(id, dir, refocus) {
   if (dir !== 'up' && dir !== 'down') return;
   const page = openPage();
   if (!page) return;
-  const before = page.blocks.map((b) => b.id).join();
+  const i = findOpenBlockIndex(page, id);
+  if (i === -1) return;
+  const j = dir === 'up' ? i - 1 : i + 1;
+  if (j < 0 || j >= page.blocks.length) return; // already at the edge
+  const neighborId = page.blocks[j].id;
   const blocks = pg.moveBlock(page.blocks, id, dir);
-  if (blocks.map((b) => b.id).join() === before) return; // already at the edge
   updateOpenPage((p) => ({ ...p, blocks }));
-  renderPage(refocus);
+  patchPageBlocks((blocksEl) => {
+    const row = blockRowEl(blocksEl, id);
+    const neighbor = blockRowEl(blocksEl, neighborId);
+    if (!row || !neighbor) return false;
+    if (dir === 'up') blocksEl.insertBefore(row, neighbor);
+    else neighbor.after(row);
+  }, refocus);
   announce(`Block moved ${dir}.`);
 }
 
@@ -2257,23 +2389,55 @@ function splitBlock(el) {
   const id = el.dataset.block;
   const text = blockText(el);
   const caret = caretRange(el) ?? { start: text.length, end: text.length };
+  const headText = text.slice(0, caret.start);
   const fresh = newTextBlock(text.slice(caret.end));
+  let headBlock = null;
   const page = updateOpenPage((p) => {
-    const index = p.blocks.findIndex((b) => b.id === id);
-    const blocks = p.blocks.map((b) => (b.id === id ? { ...b, text: text.slice(0, caret.start) } : b));
-    return { ...p, blocks: pg.insertBlockAfter(blocks, index, fresh) };
+    const index = findOpenBlockIndex(p, id);
+    if (index === -1) return { ...p, blocks: pg.insertBlockAfter(p.blocks, -1, fresh) };
+    headBlock = { ...p.blocks[index], text: headText };
+    const nextBlocks = pg.insertBlockAfter(p.blocks, index, fresh);
+    nextBlocks[index] = headBlock;
+    return { ...p, blocks: nextBlocks };
   });
-  if (page) renderPage(() => focusBlock(fresh.id, 0));
+  if (!page) return;
+  patchPageBlocks((blocksEl) => {
+    const row = blockRowEl(blocksEl, id);
+    if (!row) return false;
+    const textEl = row.querySelector('.pg-text');
+    if (textEl) textEl.textContent = headText;
+    if (headBlock?.kind === 'todo') {
+      const summonBtn = row.querySelector('.pg-summon');
+      if (summonBtn) {
+        summonBtn.setAttribute('aria-label', `Summon as ghost${headText ? `: ${headText}` : ''}`);
+      }
+    }
+    row.insertAdjacentHTML('afterend', pg.blockRow(fresh, { only: false }));
+    syncBlockOnlyAttr(blocksEl, page.blocks.length);
+  }, () => focusBlock(fresh.id, 0));
 }
 
 function insertTextBlockAfter(id) {
   const pg = pagesLoader.get();
   if (!pg) return;
   const fresh = newTextBlock();
-  const page = updateOpenPage((p) => ({
-    ...p, blocks: pg.insertBlockAfter(p.blocks, p.blocks.findIndex((b) => b.id === id), fresh),
-  }));
-  if (page) renderPage(() => focusBlock(fresh.id, 0));
+  let insertIndex = -1;
+  const page = updateOpenPage((p) => {
+    insertIndex = id == null ? -1 : p.blocks.findIndex((b) => b.id === id);
+    return { ...p, blocks: pg.insertBlockAfter(p.blocks, insertIndex, fresh) };
+  });
+  if (!page) return;
+  patchPageBlocks((blocksEl) => {
+    const html = pg.blockRow(fresh, { only: page.blocks.length === 1 });
+    if (insertIndex === -1) {
+      blocksEl.insertAdjacentHTML('afterbegin', html);
+    } else {
+      const row = blockRowEl(blocksEl, id);
+      if (!row) return false;
+      row.insertAdjacentHTML('afterend', html);
+    }
+    syncBlockOnlyAttr(blocksEl, page.blocks.length);
+  }, () => focusBlock(fresh.id, 0));
 }
 
 /** Title must be 1–120 characters (13.2). Returns the trimmed value, or null while invalid. */
@@ -2474,7 +2638,7 @@ app.addEventListener('change', (e) => {
   }
   if (el.matches('.pg-check')) {
     const id = el.dataset.block;
-    updateOpenPage((p) => ({ ...p, blocks: p.blocks.map((b) => (b.id === id ? { ...b, checked: el.checked } : b)) }));
+    updateOpenBlockDirect(id, (b) => { b.checked = el.checked; });
     el.closest('.pg-block')?.classList.toggle('is-checked', el.checked);
   } else if (el.name === 'pg-icon' && pagesLoader.get()?.PAGE_ICONS.includes(el.value)) {
     updateOpenPage((p) => ({ ...p, icon: el.value }));

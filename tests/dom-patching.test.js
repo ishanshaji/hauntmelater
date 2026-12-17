@@ -6,7 +6,8 @@ import { buildActiveIndex } from '../src/tick.js';
 import { DUE_GROUPS, groupByDue, groupByDueEntries, filterReminders, filterActiveEntries } from '../src/due.js';
 import { calendarView, calendarDayCell } from '../src/views/calendar.js';
 import { boardView, moveMenuPanel } from '../src/views/board.js';
-import { pagesView, pageTreeSublist } from '../src/views/pages.js';
+import { pagesView, pageTreeSublist, blockRow } from '../src/views/pages.js';
+import { convertPrefix, insertBlockAfter, deleteBlock, moveBlock } from '../src/pages.js';
 import { toggleDisclosure, closeActiveDisclosureOnEscape } from '../src/a11y-dialog.js';
 
 const NOW = new Date(2026, 5, 15, 10, 0).getTime(); // Mon Jun 15, 2026 10:00
@@ -140,6 +141,155 @@ describe('In-place Grimoire tree sublist patching (src/views/pages.js)', () => {
 
     const fullHtml = pagesView({ pages, openPageId: null, expanded });
     expect(fullHtml).toContain(opened.html);
+  });
+});
+
+describe('In-place Grimoire block patching (src/views/pages.js)', () => {
+  const reminders = [
+    makeReminder('r-active', new Date(NOW + 2 * HOUR).toISOString(), { title: 'Active <ghost>', type: 'study' }),
+    makeReminder('r-done', new Date(NOW - HOUR).toISOString(), { title: 'Banished ghost', status: 'done', completedAt: new Date(NOW - 10 * MINUTE).toISOString() }),
+  ];
+  const remindersById = new Map(reminders.map((r) => [r.id, r]));
+
+  const extractBlocksInner = (html) => {
+    const startTag = '<div class="pg-blocks" aria-label="Page blocks" role="group">';
+    const start = html.indexOf(startTag);
+    const end = html.indexOf('</div>\n    <button type="button" class="btn small ghosty pg-add"', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return html.slice(start + startTag.length, end).trim();
+  };
+
+  it('blockRow() produces byte-identical .pg-block markup to pagesView() across all 6 block kinds and only states', () => {
+    const sampleBlocks = [
+      { id: 'b-h1', kind: 'heading1', text: 'Chapter 1 & "Notes"' },
+      { id: 'b-h2', kind: 'heading2', text: 'Section <2>' },
+      { id: 'b-text', kind: 'text', text: 'Plain paragraph' },
+      { id: 'b-todo', kind: 'todo', text: 'Buy candles', checked: false },
+      { id: 'b-todo-done', kind: 'todo', text: 'Light candles', checked: true },
+      { id: 'b-div', kind: 'divider', text: '' },
+      { id: 'b-ghost-active', kind: 'ghost', text: 'Active', reminderId: 'r-active' },
+      { id: 'b-ghost-done', kind: 'ghost', text: 'Banished', reminderId: 'r-done' },
+      { id: 'b-ghost-gone', kind: 'ghost', text: 'Vanished', reminderId: 'r-missing' },
+    ];
+
+    // only: false (multi-block page)
+    const multiPage = {
+      id: 'p-multi',
+      title: 'All blocks',
+      icon: '👻',
+      parentId: null,
+      updatedAt: '2026-06-15T10:00:00Z',
+      blocks: sampleBlocks,
+    };
+    const multiHtml = pagesView({ pages: [multiPage], openPageId: 'p-multi', reminders, now: NOW });
+    const expectedMulti = sampleBlocks.map((b) => blockRow(b, { only: false, remindersById, now: NOW })).join('');
+    expect(extractBlocksInner(multiHtml)).toBe(expectedMulti);
+
+    // only: true (single-block page for every block kind)
+    for (const block of sampleBlocks) {
+      const singlePage = {
+        id: `p-${block.id}`,
+        title: 'Single block',
+        icon: '👻',
+        parentId: null,
+        updatedAt: '2026-06-15T10:00:00Z',
+        blocks: [block],
+      };
+      const singleHtml = pagesView({ pages: [singlePage], openPageId: singlePage.id, reminders, now: NOW });
+      const rowHtml = blockRow(block, { only: true, remindersById, now: NOW });
+      expect(extractBlocksInner(singleHtml)).toBe(rowHtml);
+    }
+  });
+
+  it('verifies surgical patching parity for prefix conversion, divider at page end, split, insert, delete, single-block clear, move, and data-only transitions', () => {
+    const syncOnly = (rows) => {
+      if (rows.length === 1) {
+        return [rows[0].replace(/class="pg-text"([^>]*?)>/, (m, attrs) =>
+          (attrs.includes('data-only="1"') ? m : `class="pg-text"${attrs}\n    data-only="1">`)),
+        ];
+      }
+      return rows.map((r) => r.replace(/\s*data-only="1"/g, ''));
+    };
+
+    const pageOf = (blocks) => ({
+      id: 'p1',
+      title: 'Test page',
+      icon: '👻',
+      parentId: null,
+      updatedAt: '2026-06-15T10:00:00Z',
+      blocks,
+    });
+
+    const fullInner = (blocks) => extractBlocksInner(pagesView({ pages: [pageOf(blocks)], openPageId: 'p1', reminders, now: NOW }));
+
+    // 1. Prefix conversion on sole block (text -> heading1, heading2, todo) keeps data-only="1"
+    for (const [typed, expectedKind] of [['# Spell', 'heading1'], ['## Sub', 'heading2'], ['[] Brew potion', 'todo']]) {
+      const converted = convertPrefix({ id: 'b0', kind: 'text', text: typed });
+      expect(converted.kind).toBe(expectedKind);
+      const patched = blockRow(converted, { only: true });
+      expect(patched).toBe(fullInner([converted]));
+      expect(patched).toContain('data-only="1"');
+    }
+
+    // 2. Prefix conversion to divider at end of a 1-block page appends trailing text block and removes data-only
+    const divBlock = convertPrefix({ id: 'b0', kind: 'text', text: '---' });
+    const trailing = { id: 'b1', kind: 'text', text: '' };
+    const afterDivBlocks = insertBlockAfter([divBlock], 0, trailing);
+    const patchedAfterDiv = [
+      blockRow(divBlock, { only: false }),
+      blockRow(trailing, { only: false }),
+    ].join('');
+    expect(patchedAfterDiv).toBe(fullInner(afterDivBlocks));
+    expect(patchedAfterDiv).not.toContain('data-only="1"');
+
+    // 3. Split of a sole todo block updates head text, updates pg-summon aria-label, inserts tail, removes data-only
+    const origTodo = { id: 't1', kind: 'todo', text: 'Buy milk and eggs', checked: false };
+    const headTodo = { ...origTodo, text: 'Buy milk' };
+    const tailText = { id: 't2', kind: 'text', text: ' and eggs' };
+    const splitBlocks = insertBlockAfter([headTodo], 0, tailText);
+    let patchedTodoRow = blockRow(origTodo, { only: true })
+      .replace('>Buy milk and eggs</span>', '>Buy milk</span>')
+      .replace('aria-label="Summon as ghost: Buy milk and eggs"', 'aria-label="Summon as ghost: Buy milk"')
+      .replace('data-only="1"', '');
+    const patchedSplit = `${patchedTodoRow}${blockRow(tailText, { only: false })}`;
+    // Compare normalized whitespace for the removed data-only attribute
+    expect(patchedSplit.replace(/\s+>/g, '>')).toBe(fullInner(splitBlocks).replace(/\s+>/g, '>'));
+
+    // 4. Insert into empty page (index -1 / afterbegin) sets data-only="1", then inserting a 2nd removes it
+    const ins1 = { id: 'i1', kind: 'text', text: '' };
+    const afterIns1 = insertBlockAfter([], -1, ins1);
+    const rowsAfterIns1 = [blockRow(ins1, { only: afterIns1.length === 1 })];
+    expect(rowsAfterIns1.join('')).toBe(fullInner(afterIns1));
+    expect(rowsAfterIns1[0]).toContain('data-only="1"');
+
+    const ins2 = { id: 'i2', kind: 'text', text: '' };
+    const afterIns2 = insertBlockAfter(afterIns1, 0, ins2);
+    const rowsAfterIns2 = syncOnly([rowsAfterIns1[0], blockRow(ins2, { only: false })]);
+    expect(rowsAfterIns2.join('').replace(/\s+>/g, '>')).toBe(fullInner(afterIns2).replace(/\s+>/g, '>'));
+    expect(rowsAfterIns2.join('')).not.toContain('data-only="1"');
+
+    // 5. Adjacent move (up and down) swaps the two .pg-block rows identically to pagesView()
+    const bA = { id: 'a', kind: 'heading1', text: 'First' };
+    const bB = { id: 'b', kind: 'text', text: 'Second' };
+    const bC = { id: 'c', kind: 'todo', text: 'Third', checked: false };
+    const rows = [bA, bB, bC].map((b) => blockRow(b, { only: false }));
+    const swappedDown = [rows[1], rows[0], rows[2]];
+    expect(swappedDown.join('')).toBe(fullInner(moveBlock([bA, bB, bC], 'a', 'down')));
+    const swappedUp = [rows[0], rows[2], rows[1]];
+    expect(swappedUp.join('')).toBe(fullInner(moveBlock([bA, bB, bC], 'c', 'up')));
+
+    // 6. Delete block (2 -> 1) removes row and restores data-only="1"; single-block clear replaces with empty text (only: true)
+    const twoBlocks = [bA, bB];
+    const afterDelete = deleteBlock(twoBlocks, 'a');
+    const remainingRow = blockRow(bB, { only: false });
+    const restoredOnly = remainingRow.replace('data-placeholder="Write, or start with # ## [] ---"\n    >', 'data-placeholder="Write, or start with # ## [] ---"\n    data-only="1">');
+    expect(restoredOnly).toBe(fullInner(afterDelete));
+    expect(restoredOnly).toContain('data-only="1"');
+
+    const cleared = { id: 'b', kind: 'text', text: '' };
+    expect(blockRow(cleared, { only: true })).toBe(fullInner([cleared]));
+    expect(blockRow(cleared, { only: true })).toContain('data-only="1"');
   });
 });
 
@@ -380,5 +530,46 @@ describe('Regression guardrails against full-app rebuilds in src/main.js', () =>
     );
     expect(tickBlock).toContain('viewNeedsReminderTick(');
     expect(tickBlock).toContain('renderOverlay(pass)');
+
+    // Grimoire structural block edits use surgical patchPageBlocks rather than full render()/renderPage()
+    const grimoireHandlers = [
+      ['onBlockInput', 'function onBlockInput(', 'function removeBlock('],
+      ['removeBlock', 'function removeBlock(', 'function shiftBlock('],
+      ['shiftBlock', 'function shiftBlock(', 'function splitBlock('],
+      ['splitBlock', 'function splitBlock(', 'function insertTextBlockAfter('],
+      ['insertTextBlockAfter', 'function insertTextBlockAfter(', 'function checkTitle('],
+    ];
+    for (const [name, startMarker, endMarker] of grimoireHandlers) {
+      const start = mainSource.indexOf(startMarker);
+      const end = mainSource.indexOf(endMarker);
+      expect(start, `Missing ${name}`).toBeGreaterThan(-1);
+      expect(end, `Missing end marker for ${name}`).toBeGreaterThan(start);
+      const body = mainSource.slice(start, end);
+      expect(body, `${name} should use patchPageBlocks`).toContain('patchPageBlocks(');
+      expect(body, `${name} should not call renderPage()`).not.toContain('renderPage(');
+      expect(body, `${name} should not call render()`).not.toContain('render(');
+    }
+
+    // shiftBlock uses index bounds checks instead of serializing all block IDs with .join()
+    const shiftBlockBody = mainSource.slice(
+      mainSource.indexOf('function shiftBlock('),
+      mainSource.indexOf('function splitBlock('),
+    );
+    expect(shiftBlockBody).not.toContain('.join(');
+
+    // openPage/updateOpenPage use cached index and direct block updates avoid O(P + B) array cloning
+    const updateOpenPageBody = mainSource.slice(
+      mainSource.indexOf('function updateOpenPage('),
+      mainSource.indexOf('function updateOpenBlockDirect('),
+    );
+    expect(updateOpenPageBody).toContain('findOpenPageIndex()');
+    expect(updateOpenPageBody).not.toContain('pages.map(');
+
+    const onBlockInputBody = mainSource.slice(
+      mainSource.indexOf('function onBlockInput('),
+      mainSource.indexOf('function removeBlock('),
+    );
+    expect(onBlockInputBody).toContain('updateOpenBlockDirect(');
+    expect(onBlockInputBody).not.toContain('p.blocks.map(');
   });
 });
