@@ -859,8 +859,10 @@ function patchCalendarDayCell(day) {
 function focusCalendarDay(key) {
   const cell = app.querySelector(`.cal-day[data-day="${CSS.escape(key)}"]`);
   if (!cell) return;
-  cell.querySelector('button.cal-date, button.cal-item, .cal-date[tabindex]')
-    ?.focus({ preventScroll: true });
+  const target = cell.querySelector('button.cal-date, button.cal-item, .cal-date[tabindex]');
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
 }
 
 function moveCalendarActiveDay(nextKey) {
