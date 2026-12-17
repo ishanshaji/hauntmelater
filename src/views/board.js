@@ -36,7 +36,7 @@ const PORTRAITS = Object.assign(
   Object.fromEntries(
     Object.keys(TYPES).map((type) => [
       type,
-      ghostPortrait(type).replace('<img ', '<img draggable="false" '),
+      ghostPortrait(type, { sizes: '48px', draggable: false }),
     ]),
   ),
 );
@@ -89,7 +89,7 @@ function activeCard(r, dueMs, col, currentTime, openMenu) {
   const stageLabel = level === 3 && stage < 3 ? 'Max haunt' : STAGE_NAMES[level];
   const ghost = GHOST_NAMES[r.type] ?? 'Ghost';
   // The card itself is the drag handle; the artwork must not start its own image drag.
-  const art = PORTRAITS[r.type] ?? ghostPortrait(r.type).replace('<img ', '<img draggable="false" ');
+  const art = PORTRAITS[r.type] ?? ghostPortrait(r.type, { sizes: '48px', draggable: false });
   const id = esc(r.id);
   const title = esc(r.title);
   return `<li class="board-card level-${level}" draggable="true" data-id="${id}" data-col="${col}">
