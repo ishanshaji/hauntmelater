@@ -24,6 +24,7 @@ import {
   DUE_GROUPS, dayBoundaries, groupByDueEntries, filterActiveEntries, QUICK_PRESETS, QUICK_PRESET_LABELS, presetTime, customSnooze,
 } from './due.js';
 import { trapFocusKeydown, toggleDisclosure, closeActiveDisclosureOnEscape } from './a11y-dialog.js';
+import { captureFocusSnapshot, restoreFocusSnapshot } from './a11y-focus.js';
 import { createCardVisibilityObserver } from './visibility.js';
 
 const cardVisibility = createCardVisibilityObserver();
@@ -707,26 +708,6 @@ function updateHomeResults() {
   }, 500);
 }
 
-/** Which home filter control has focus, so a timed re-render can put it back. */
-function homeFocus() {
-  const el = document.activeElement;
-  if (view !== 'home' || !el || !app.contains(el)) return null;
-  if (el.id === 'home-search') return { search: true, start: el.selectionStart, end: el.selectionEnd };
-  if (el.dataset?.action === 'filter-type') return { type: el.dataset.type };
-  return null;
-}
-
-function restoreHomeFocus(f) {
-  if (f.search) {
-    const input = app.querySelector('#home-search');
-    if (!input) return;
-    input.focus({ preventScroll: true });
-    try { input.setSelectionRange(f.start, f.end); } catch { /* ignore */ }
-  } else {
-    app.querySelector(`[data-action=filter-type][data-type="${CSS.escape(f.type)}"]`)?.focus({ preventScroll: true });
-  }
-}
-
 function homeView() {
   const list = active();
   return `<section class="scene manor" aria-labelledby="view-title">
@@ -1117,7 +1098,7 @@ function onboarding() {
     <img class="onboard-art" src="/art/threshold.jpg" alt="" fetchpriority="high">
     <div class="onboard-content">
       ${brand()}
-      <h1 id="ob-title">You said you’d do it later…</h1>
+      <h1 id="ob-title" tabindex="-1">You said you’d do it later…</h1>
       <p>Every reminder becomes a ghost. As the deadline gets closer, the haunting gets stronger.</p>
       <div class="ob-actions">
         <button class="btn primary" data-action="ob-start">Enter the house <span aria-hidden="true">→</span></button>
@@ -1612,16 +1593,11 @@ function tick() {
       activeIndex: idx,
     });
     if (needsMain) {
-      // A haunt change must still reach the screen while a page is being edited, so keep the caret (13.8).
-      const focus = editorFocus();
-      const onBoard = boardFocus();
-      const onHome = homeFocus();
+      // Preserve focus (and editor caret) across background re-renders unless a modal takes precedence.
+      const focusSnapshot = captureFocusSnapshot(app, view);
       render(pass);
-      if (!app.querySelector('.overlay')) {
-        if (focus) restoreEditorFocus(focus);
-        else if (onBoard) restoreBoardFocus(onBoard);
-        else if (onHome) restoreHomeFocus(onHome);
-      }
+      const restored = restoreFocusSnapshot(app, focusSnapshot);
+      if (restored?.id === 'pg-title') checkTitle(restored);
     } else if (overlayChanged) {
       renderOverlay(pass);
     } else {
@@ -2011,20 +1987,6 @@ function moveBoardCard(id, to) {
   announce(`Moved “${r.title}” to ${to}.`);
 }
 
-/** Which Board control has focus, so a timed re-render can put it back. */
-function boardFocus() {
-  const el = document.activeElement;
-  if (view !== 'board' || !el || !app.contains(el) || !el.dataset?.action) return null;
-  return { action: el.dataset.action, id: el.dataset.id ?? '', to: el.dataset.to ?? '' };
-}
-
-function restoreBoardFocus(f) {
-  let sel = `[data-action="${CSS.escape(f.action)}"]`;
-  if (f.id) sel += `[data-id="${CSS.escape(f.id)}"]`;
-  if (f.to) sel += `[data-to="${CSS.escape(f.to)}"]`;
-  app.querySelector(sel)?.focus({ preventScroll: true });
-}
-
 function clearDropTargets() {
   app.querySelectorAll('.board-col.is-over').forEach((col) => col.classList.remove('is-over'));
 }
@@ -2284,40 +2246,6 @@ function checkTitle(input) {
   const error = app.querySelector('#pg-title-error');
   if (error) error.hidden = ok;
   return ok ? value : null;
-}
-
-/** Where the caret is in the editor, so a timed re-render can put it back. */
-function editorFocus() {
-  const el = document.activeElement;
-  if (view !== 'pages' || !el || !app.contains(el)) return null;
-  if (el.id === 'pg-title') return { title: el.value, start: el.selectionStart, end: el.selectionEnd };
-  if (el.matches('.pg-text')) return { block: el.dataset.block, offset: caretRange(el)?.end ?? Infinity };
-  if (el.matches('.pg-solid')) return { block: el.dataset.block, offset: 0 };
-  if (el.id === 'pg-parent') return { selector: '#pg-parent' };
-  // Tree, breadcrumb and sub-page buttons (14.1–14.3) are found again by action and page id.
-  if (el.matches('button[data-action^="pg-"]')) {
-    // Block controls (move, delete, Summon as ghost) are found again by block id and direction.
-    const attr = (name) => (el.dataset[name] ? `[data-${name}="${CSS.escape(el.dataset[name])}"]` : '');
-    return { selector: `button[data-action="${CSS.escape(el.dataset.action)}"]${attr('page')}${attr('block')}${attr('dir')}` };
-  }
-  return null;
-}
-
-function restoreEditorFocus(f) {
-  if (f.block) {
-    focusBlock(f.block, f.offset);
-    return;
-  }
-  if (f.selector) {
-    app.querySelector(f.selector)?.focus({ preventScroll: true });
-    return;
-  }
-  const input = app.querySelector('#pg-title');
-  if (!input) return;
-  input.value = f.title;
-  checkTitle(input);
-  input.focus({ preventScroll: true });
-  input.setSelectionRange(f.start, f.end);
 }
 
 function newGrimoirePage() {
@@ -2765,7 +2693,18 @@ app.addEventListener('click', (e) => {
     case 'board-move': moveBoardCard(id, el.dataset.to); break;
     case 'hide-overlay': doHideOverlay(id); break;
     case 'bargain': doBargain(id); break;
-    case 'ask-notify': askNotify().then(render); break;
+    case 'ask-notify': {
+      const focusSnapshot = captureFocusSnapshot(app, view);
+      askNotify().then(() => {
+        const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+        render();
+        if (view === 'settings') {
+          restoreFocusSnapshot(app, focusSnapshot, '#view-title');
+        }
+        announce(`Notifications status: ${perm}.`);
+      });
+      break;
+    }
     case 'test-sound': testSound(); break;
     case 'arcade-play': runArcadeGame(el.dataset.game); break;
     case 'export-backup':
@@ -2775,13 +2714,18 @@ app.addEventListener('click', (e) => {
       break;
     case 'import-apply': applyImport(el.dataset.mode === 'replace' ? 'replace' : 'merge'); break;
     case 'import-cancel': cancelImport(); break;
-    case 'tt':
+    case 'tt': {
+      const focusSnapshot = captureFocusSnapshot(app, view);
       timeOffset = el.dataset.ms === '0' ? 0 : timeOffset + Number(el.dataset.ms);
+      const mins = Math.round(timeOffset / 60000);
       invalidateActiveIndex();
       render();
       tick();
       tickScheduler?.reschedule();
+      restoreFocusSnapshot(app, focusSnapshot, '#view-title');
+      announce(mins === 0 ? 'Demo clock reset to 0 minutes.' : `Demo clock offset set to ${mins} ${mins === 1 ? 'minute' : 'minutes'}.`);
       break;
+    }
     case 'clear':
       if (confirm('Clear all ghosts, tombstones and settings?')) {
         clearAll();
@@ -2805,6 +2749,7 @@ app.addEventListener('click', (e) => {
         view = 'home';
         syncHash(true);
         render();
+        restoreFocusSnapshot(app, null, '#ob-title');
       }
       break;
     case 'ob-start':
