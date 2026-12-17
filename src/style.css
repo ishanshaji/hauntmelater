@@ -486,10 +486,11 @@ legend { margin-bottom: 4px; }
 .onboard .brand { align-self: start; margin-bottom: clamp(23px, 4vh, 42px); }
 .onboard h1 { font-size: clamp(3.1rem, 5vw, 4.65rem); line-height: .91; }
 .onboard-content > p { max-width: 35ch; margin-top: 17px; color: var(--muted); font-size: 1rem; }
-.ob-actions { display: grid; grid-template-columns: max-content; justify-items: stretch; align-self: start; gap: 6px; margin-top: 23px; }
-.ob-actions .btn { justify-content: space-between; }
-.ob-actions .btn.ghosty { padding-inline: 0; min-width: max-content; }
+.ob-actions { display: grid; grid-template-columns: minmax(0, max-content); justify-items: stretch; align-self: start; max-width: 100%; gap: 6px; margin-top: 23px; }
+.ob-actions .btn { justify-content: space-between; min-width: 0; max-width: 100%; text-align: left; }
+.ob-actions .btn.ghosty { padding-inline: 0; }
 .ob-actions .row { grid-column: 1 / -1; justify-content: space-between; width: min(100%, 320px); color: var(--ink); font-size: .875rem; cursor: pointer; }
+.ob-actions .row > span { min-width: 0; overflow-wrap: break-word; }
 
 :root[data-gentle="1"] :is(.ghost-portrait, .portrait-frame, .exorcising) { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {
