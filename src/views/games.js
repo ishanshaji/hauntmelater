@@ -359,8 +359,10 @@ export function playBanish({
 
 /**
  * Opens the Typing_Exorcism dialog (21.1, 21.3, 21.4, 21.6, 20.8).
- * The countdown is typingSeconds(title), doubled in Gentle_Mode. Typing a match before it ends
- * wins; a timeout is a loss with Retry (restarts the countdown) and Skip.
+ * The countdown is typingSeconds(title) (doubled in Gentle_Mode when enabled, while Gentle_Mode
+ * starts untimed by default). Players can turn the timer off or back on at any time. Typing a
+ * match before it ends (or at any pace while untimed) wins; a timeout is a loss with Retry
+ * (restarts the countdown) and Skip.
  * Resolves to { result: 'win' | 'loss' | 'skip', score } once the dialog closes. The score is
  * typingScore (characters per minute) for a win and 0 otherwise.
  *
@@ -370,7 +372,7 @@ export function playBanish({
  * @param {string} [opts.title] the incantation, shown exactly as stored (the Reminder title)
  * @param {string} [opts.heading] dialog heading
  * @param {boolean} [opts.practice=false] practice game: a stock incantation when no title is given
- * @param {boolean} [opts.gentle=false] Gentle_Mode: no sound, time limit doubled
+ * @param {boolean} [opts.gentle=false] Gentle_Mode: no sound, starts untimed by default
  * @param {(cue: 'win'|'loss') => void} [opts.sound] optional sound callback
  */
 export function playTyping({ title, heading, practice = false, gentle = false, sound } = {}) {
@@ -378,16 +380,18 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
     const incantation = typeof title === 'string' && title.trim() ? title
       : practice ? PRACTICE_INCANTATION : 'Begone';
     const duration = typingSeconds(incantation) * 1000 * (gentle ? 2 : 1);
-    const totalSeconds = Math.ceil(duration / 1000);
     const cue = cueFor(gentle, sound);
 
+    let untimed = Boolean(gentle);
+    let remainingMs = duration;
     let startedAt = 0;
+    let timerStartedAt = 0;
     let finished = false;
     let outcome = null;
     let clockTimer = 0;
     let endTimer = 0;
     let progressTimer = 0;
-    let lastAnnouncedSecond = totalSeconds;
+    let lastAnnouncedSecond = Math.ceil(remainingMs / 1000);
     let lastProgress = '';
     let wasWrong = false;
 
@@ -395,6 +399,9 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
       clearInterval(clockTimer);
       clearTimeout(endTimer);
       clearTimeout(progressTimer);
+      clockTimer = 0;
+      endTimer = 0;
+      progressTimer = 0;
     }
 
     const { root, $, close } = mountGameDialog({
@@ -406,11 +413,11 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
       <div class="game-dialog" role="dialog" aria-modal="true" aria-labelledby="typing-title" aria-describedby="typing-help">
         <header class="game-head">
           <h2 id="typing-title" tabindex="-1">${escapeHtml(heading ?? 'Speak the incantation')}</h2>
-          <p id="typing-help" class="dim">Type the incantation before time runs out. Case and extra spaces don't matter.</p>
+          <p id="typing-help" class="dim">Type the incantation to exorcise the ghost. Case and extra spaces don't matter.</p>
         </header>
         ${renderGameStats([
           { label: 'Correct', ref: 'count', value: 0, suffix: ` / ${incantation.length}` },
-          { label: 'Time', ref: 'time', value: totalSeconds, suffix: 's' },
+          { label: 'Time', ref: 'time', value: untimed ? 'Off' : `${Math.ceil(remainingMs / 1000)}s` },
         ])}
         <p class="incantation" id="typing-incantation"><span class="sr-only">Completed: </span><span class="incant-done" data-ref="done-text"></span><span class="sr-only"> Remaining: </span><span class="incant-rest" data-ref="rest-text">${escapeHtml(incantation)}</span></p>
         <label class="typing-field">
@@ -421,6 +428,7 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
         <p class="sr-only" role="status" aria-live="polite" data-ref="live"></p>
         <div class="game-result" data-ref="result" hidden></div>
         <div class="game-actions">
+          <button type="button" class="btn ghosty" data-ref="untimed" aria-pressed="${untimed ? 'true' : 'false'}">Turn off timer</button>
           <button type="button" class="btn ghosty" data-ref="linger" hidden>Let it linger</button>
           <button type="button" class="btn ghosty" data-ref="skip">Skip</button>
           <button type="button" class="btn primary" data-ref="retry" hidden>Retry</button>
@@ -433,6 +441,10 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
     const errorEl = $('error');
     const live = $('live');
     const announce = (text) => { live.textContent = text; };
+
+    const renderTime = (seconds = Math.ceil(remainingMs / 1000)) => {
+      $('time').textContent = untimed ? 'Off' : `${seconds}s`;
+    };
 
     function clearError() {
       input.setAttribute('aria-invalid', 'false');
@@ -472,31 +484,63 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
     }
 
     const tick = () => {
-      const left = Math.max(0, Math.ceil((duration - (performance.now() - startedAt)) / 1000));
-      $('time').textContent = String(left);
+      const left = Math.max(0, Math.ceil((remainingMs - (performance.now() - timerStartedAt)) / 1000));
+      renderTime(left);
       if (left !== lastAnnouncedSecond && left > 0 && (left === 10 || left === 5)) announce(`${left} seconds left.`);
       lastAnnouncedSecond = left;
     };
+
+    function startTimers() {
+      stopTimers();
+      timerStartedAt = performance.now();
+      lastAnnouncedSecond = Math.ceil(remainingMs / 1000);
+      renderTime(lastAnnouncedSecond);
+      clockTimer = setInterval(tick, 250);
+      endTimer = setTimeout(() => finish(false), remainingMs);
+    }
+
+    function toggleUntimed() {
+      if (finished) return;
+      if (!untimed) {
+        remainingMs = Math.max(0, remainingMs - (performance.now() - timerStartedAt));
+        untimed = true;
+        stopTimers();
+        $('untimed').setAttribute('aria-pressed', 'true');
+        renderTime();
+        announce('Timer off.');
+      } else {
+        untimed = false;
+        $('untimed').setAttribute('aria-pressed', 'false');
+        if (remainingMs <= 0) {
+          finish(false);
+          return;
+        }
+        startTimers();
+        announce(`Timer on. ${Math.ceil(remainingMs / 1000)} seconds left.`);
+      }
+    }
 
     function start() {
       stopTimers();
       finished = false;
       outcome = null;
-      lastAnnouncedSecond = totalSeconds;
+      remainingMs = duration;
+      lastAnnouncedSecond = Math.ceil(remainingMs / 1000);
       lastProgress = '';
       wasWrong = false;
       input.value = '';
       input.disabled = false;
       paint();
-      $('time').textContent = String(totalSeconds);
+      renderTime();
       $('result').hidden = true;
+      $('untimed').hidden = false;
+      $('untimed').setAttribute('aria-pressed', untimed ? 'true' : 'false');
       $('skip').hidden = false;
       $('retry').hidden = true;
       $('linger').hidden = true;
       $('continue').hidden = true;
       startedAt = performance.now();
-      clockTimer = setInterval(tick, 250);
-      endTimer = setTimeout(() => finish(false), duration);
+      if (!untimed) startTimers();
     }
 
     function finish(won) {
@@ -510,13 +554,14 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
       const score = won ? typingScore(incantation, elapsed) : 0;
       outcome = { result: won ? 'win' : 'loss', score };
       cue(won ? 'win' : 'loss');
-      if (!won) $('time').textContent = '0';
+      if (!won) renderTime(0);
       const resultEl = $('result');
       resultEl.hidden = false;
       resultEl.innerHTML = won
         ? `<p class="game-verdict">The ghost is exorcised.</p><p class="dim">${score} characters a minute.</p>`
         : '<p class="game-verdict">The words fade. The ghost lingers.</p><p class="dim">Try again, or skip the ritual.</p>';
       announce(won ? `You win. ${score} characters a minute.` : 'Time is up. The ghost lingers. Retry or skip.');
+      $('untimed').hidden = true;
       if (won) {
         $('skip').hidden = true;
         $('continue').hidden = false;
@@ -543,6 +588,7 @@ export function playTyping({ title, heading, practice = false, gentle = false, s
     });
 
     root.addEventListener('click', (event) => {
+      if (event.target.closest('[data-ref="untimed"]')) { toggleUntimed(); return; }
       if (event.target.closest('[data-ref="skip"]')) { close({ result: 'skip', score: 0 }); return; }
       if (event.target.closest('[data-ref="retry"]')) { start(); input.focus(); return; }
       if (event.target.closest('[data-ref="linger"]') && outcome) { close(outcome); return; }

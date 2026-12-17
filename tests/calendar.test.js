@@ -497,3 +497,74 @@ describe('calendarView roving tabindex and accessible markup', () => {
     expect(css).toContain('overflow-wrap: anywhere');
   });
 });
+
+describe('focusCalendarDay scroll-into-view behavior', () => {
+  const calendarSource = readFileSync(resolve(process.cwd(), 'src/views/calendar.js'), 'utf8');
+  const fnStart = calendarSource.indexOf('function focusCalendarDay(');
+  const fnEnd = calendarSource.indexOf('\n  function moveCalendarActiveDay(', fnStart);
+  const fnSource = calendarSource.slice(fnStart, fnEnd);
+
+  function loadFocusCalendarDay(mockApp) {
+    return new Function('app', 'CSS', `${fnSource}\nreturn focusCalendarDay;`)(
+      mockApp,
+      { escape: (s) => String(s) },
+    );
+  }
+
+  it('calls focus({ preventScroll: true }) followed by scrollIntoView({ block: "nearest", inline: "nearest" })', () => {
+    const calls = [];
+    const target = {
+      focus(opts) { calls.push(['focus', opts]); },
+      scrollIntoView(opts) { calls.push(['scrollIntoView', opts]); },
+    };
+    let queriedSelector = null;
+    let cellSelector = null;
+    const mockApp = {
+      querySelector(sel) {
+        queriedSelector = sel;
+        return {
+          querySelector(innerSel) {
+            cellSelector = innerSel;
+            return target;
+          },
+        };
+      },
+    };
+
+    const focusCalendarDay = loadFocusCalendarDay(mockApp);
+    focusCalendarDay('2026-12-23');
+
+    expect(queriedSelector).toBe('.cal-day[data-day="2026-12-23"]');
+    expect(cellSelector).toBe('button.cal-date, button.cal-item, .cal-date[tabindex]');
+    expect(calls).toEqual([
+      ['focus', { preventScroll: true }],
+      ['scrollIntoView', { block: 'nearest', inline: 'nearest' }],
+    ]);
+  });
+
+  it('focuses the target control without throwing when scrollIntoView is absent', () => {
+    const calls = [];
+    const target = {
+      focus(opts) { calls.push(['focus', opts]); },
+    };
+    const mockApp = {
+      querySelector() {
+        return { querySelector: () => target };
+      },
+    };
+
+    const focusCalendarDay = loadFocusCalendarDay(mockApp);
+    expect(() => focusCalendarDay('2026-12-23')).not.toThrow();
+    expect(calls).toEqual([['focus', { preventScroll: true }]]);
+  });
+
+  it('returns safely when the day cell or focusable control is missing', () => {
+    const focusNoCell = loadFocusCalendarDay({ querySelector: () => null });
+    expect(() => focusNoCell('2026-12-23')).not.toThrow();
+
+    const focusNoTarget = loadFocusCalendarDay({
+      querySelector: () => ({ querySelector: () => null }),
+    });
+    expect(() => focusNoTarget('2026-12-23')).not.toThrow();
+  });
+});
