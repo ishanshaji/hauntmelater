@@ -263,12 +263,13 @@ describe('public/sw.js service worker', () => {
     env.stores.set('hml-v4', new Map());
     env.stores.set('hml-runtime-v4', new Map());
     env.stores.set('hml-v5', new Map([['/index.html', createMockResponse('ok')]]));
-    env.stores.set('hml-runtime-v5', new Map([['/art/manor.jpg', createMockResponse('img')]]));
+    env.stores.set('hml-runtime-v5', new Map([['/audio/ambience.ogg', createMockResponse('old-audio')]]));
+    env.stores.set('hml-runtime-v6', new Map([['/art/manor.jpg', createMockResponse('img')]]));
     env.stores.set('other-app-v1', new Map());
 
     await env.dispatchExtendable('activate');
 
-    expect(await env.caches.keys()).toEqual(['hml-v5', 'hml-runtime-v5', 'other-app-v1']);
+    expect(await env.caches.keys()).toEqual(['hml-v5', 'hml-runtime-v6', 'other-app-v1']);
     expect(env.self.clients.claim).toHaveBeenCalledTimes(1);
   });
 
@@ -311,12 +312,12 @@ describe('public/sw.js service worker', () => {
       return createMockResponse(`${key}:v${networkVersion}`, { status: 200 });
     });
 
-    // First visit to /art/manor.jpg (miss -> fetch and populate hml-runtime-v5)
+    // First visit to /art/manor.jpg (miss -> fetch and populate hml-runtime-v6)
     const first = await env.dispatchFetch('/art/manor.jpg');
     await first.waitAll();
     expect(first.responded).toBe(true);
     expect(await first.response.text()).toBe('/art/manor.jpg:v1');
-    expect(env.stores.get('hml-runtime-v5').has('/art/manor.jpg')).toBe(true);
+    expect(env.stores.get('hml-runtime-v6').has('/art/manor.jpg')).toBe(true);
 
     // Second visit to /art/manor.jpg (hit -> returns cached v1 immediately while v2 is still pending!)
     networkVersion = 2;
@@ -327,11 +328,11 @@ describe('public/sw.js service worker', () => {
     // Now finish background revalidation and verify runtime cache was updated to v2
     resolveBgFetch(createMockResponse('/art/manor.jpg:v2', { status: 200 }));
     await second.waitAll();
-    const updated = await (await env.caches.open('hml-runtime-v5')).match('/art/manor.jpg');
+    const updated = await (await env.caches.open('hml-runtime-v6')).match('/art/manor.jpg');
     expect(await updated.text()).toBe('/art/manor.jpg:v2');
   });
 
-  it('fetch caches full 200 /audio/* response in hml-runtime-v5 on Range miss and serves 206 slices online and offline with zero repeat fetches', async () => {
+  it('fetch caches full 200 /audio/* response in hml-runtime-v6 on Range miss and serves 206 slices online and offline with zero repeat fetches', async () => {
     let online = true;
     const audioPayload = '0123456789abcdefghij'; // 20 bytes
     const env = createSwEnv(async (req) => {
@@ -358,13 +359,13 @@ describe('public/sw.js service worker', () => {
     expect(first.response.headers.get('content-type')).toBe('audio/ogg');
     expect(await first.response.text()).toBe(audioPayload);
 
-    // Full 200 response is stored in hml-runtime-v5; cache.put() was never called with 206.
-    expect(env.stores.get('hml-runtime-v5').has('/audio/ambience.ogg')).toBe(true);
+    // Full 200 response is stored in hml-runtime-v6; cache.put() was never called with 206.
+    expect(env.stores.get('hml-runtime-v6').has('/audio/ambience.ogg')).toBe(true);
     expect(env.putCalls).toEqual([
-      { cache: 'hml-runtime-v5', key: '/audio/ambience.ogg', status: 200 },
+      { cache: 'hml-runtime-v6', key: '/audio/ambience.ogg', status: 200 },
     ]);
     expect(env.matchCalls).toContainEqual({
-      cache: 'hml-runtime-v5',
+      cache: 'hml-runtime-v6',
       key: '/audio/ambience.ogg',
       opts: { ignoreVary: true },
     });
@@ -455,7 +456,7 @@ describe('public/sw.js service worker', () => {
     expect(audio206.response.status).toBe(206);
     expect(await audio206.response.text()).toBe('partial-bytes');
     expect(env.putCalls).toEqual([]);
-    expect(env.stores.get('hml-runtime-v5')?.has('/audio/range.mp3') ?? false).toBe(false);
+    expect(env.stores.get('hml-runtime-v6')?.has('/audio/range.mp3') ?? false).toBe(false);
 
     // Non-200 (404) response passes through without cache.put()
     const audio404 = await env.dispatchFetch('/audio/missing.mp3');
@@ -729,12 +730,13 @@ describe('production dist/sw.js precache manifest', () => {
     shellStore.set('/assets/stale-old-chunk-00000000.js', createMockResponse('stale-js'));
     shellStore.set('/assets/stale-old-style-00000000.css', createMockResponse('stale-css'));
     env.stores.set('hml-v4', new Map([['/index.html', createMockResponse('old')]]));
-    env.stores.set('hml-runtime-v5', new Map([['/art/manor.jpg', createMockResponse('img')]]));
+    env.stores.set('hml-runtime-v5', new Map([['/audio/ambience.ogg', createMockResponse('old-audio')]]));
+    env.stores.set('hml-runtime-v6', new Map([['/art/manor.jpg', createMockResponse('img')]]));
     env.stores.set('other-app-v1', new Map([['/other', createMockResponse('keep')]]));
 
     await env.dispatchExtendable('activate');
 
-    expect(await env.caches.keys()).toEqual(['hml-v5', 'hml-runtime-v5', 'other-app-v1']);
+    expect(await env.caches.keys()).toEqual(['hml-v5', 'hml-runtime-v6', 'other-app-v1']);
     expect(shellStore.has('/assets/stale-old-chunk-00000000.js')).toBe(false);
     expect(shellStore.has('/assets/stale-old-style-00000000.css')).toBe(false);
     expect(shellStore.has('/')).toBe(true);
@@ -742,7 +744,7 @@ describe('production dist/sw.js precache manifest', () => {
     for (const assetPath of emittedAssetPaths) {
       expect(shellStore.has(assetPath)).toBe(true);
     }
-    expect(env.stores.get('hml-runtime-v5').has('/art/manor.jpg')).toBe(true);
+    expect(env.stores.get('hml-runtime-v6').has('/art/manor.jpg')).toBe(true);
     expect(env.self.clients.claim).toHaveBeenCalledTimes(1);
   });
 

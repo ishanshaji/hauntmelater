@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 function createAudioMock({ playRejects = false } = {}) {
@@ -263,5 +265,62 @@ describe('sounds.music lazy ambience instantiation', () => {
     configure({ soundOn: false });
     expect(inst.pause).toHaveBeenCalledTimes(2);
     expect(inst.paused).toBe(true);
+  });
+});
+
+describe('public/audio/ asset size budget and mono encoding', () => {
+  const AUDIO_DIR = resolve(import.meta.dirname, '..', 'public', 'audio');
+  const MAX_TOTAL_BYTES = 350_000;
+  const MAX_STAGE3_BYTES = 160_000;
+  const FILE_BUDGETS = {
+    'ambience.ogg': 190_000,
+    'ghost-moan.mp3': 125_000,
+    'hit-bassy.mp3': 35_000,
+    'hit-high.mp3': 35_000,
+  };
+
+  it('keeps every audio asset and total public/audio/ size within byte budgets', () => {
+    const files = readdirSync(AUDIO_DIR).sort();
+    expect(files).toEqual(Object.keys(FILE_BUDGETS).sort());
+
+    const sizes = Object.fromEntries(
+      files.map((name) => [name, statSync(resolve(AUDIO_DIR, name)).size]),
+    );
+
+    for (const [name, maxBytes] of Object.entries(FILE_BUDGETS)) {
+      expect(sizes[name], `${name} exceeds ${maxBytes} B budget`).toBeGreaterThan(0);
+      expect(sizes[name], `${name} exceeds ${maxBytes} B budget`).toBeLessThanOrEqual(maxBytes);
+    }
+
+    const stage3Bytes = sizes['hit-bassy.mp3'] + sizes['ghost-moan.mp3'];
+    expect(stage3Bytes).toBeLessThanOrEqual(MAX_STAGE3_BYTES);
+
+    const totalBytes = Object.values(sizes).reduce((sum, n) => sum + n, 0);
+    expect(totalBytes).toBeLessThanOrEqual(MAX_TOTAL_BYTES);
+  });
+
+  it('encodes all MP3 cues as mono without ID3v2 metadata tags', () => {
+    for (const name of ['ghost-moan.mp3', 'hit-bassy.mp3', 'hit-high.mp3']) {
+      const buf = readFileSync(resolve(AUDIO_DIR, name));
+      // No ID3v2 header at start of file.
+      expect(buf.subarray(0, 3).toString('ascii'), `${name} should not contain ID3v2 tag`).not.toBe('ID3');
+      // Valid MPEG-1 Layer III frame sync (0xFF 0xFB or 0xFF 0xFA).
+      expect(buf[0], `${name} missing MPEG frame sync`).toBe(0xff);
+      expect(buf[1] & 0xe0, `${name} missing MPEG frame sync`).toBe(0xe0);
+      // Channel mode bits (bits 7..6 of byte 3): 0b11 === single channel (mono).
+      const channelMode = (buf[3] >> 6) & 0x03;
+      expect(channelMode, `${name} should be mono (channelMode=3)`).toBe(3);
+    }
+  });
+
+  it('encodes ambience.ogg as single-channel (mono) Ogg Vorbis', () => {
+    const buf = readFileSync(resolve(AUDIO_DIR, 'ambience.ogg'));
+    expect(buf.subarray(0, 4).toString('ascii')).toBe('OggS');
+    const vorbisMarker = Buffer.from('\x01vorbis', 'latin1');
+    const idx = buf.indexOf(vorbisMarker);
+    expect(idx).toBeGreaterThan(0);
+    // Vorbis identification header: 7 bytes ("\x01vorbis") + 4 bytes version + 1 byte audio_channels.
+    const channels = buf[idx + 11];
+    expect(channels).toBe(1);
   });
 });
