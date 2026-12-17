@@ -1,5 +1,5 @@
 const SHELL_CACHE = 'hml-v5';
-const RUNTIME_CACHE = 'hml-runtime-v5';
+const RUNTIME_CACHE = 'hml-runtime-v6';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE]);
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/icon.svg',
