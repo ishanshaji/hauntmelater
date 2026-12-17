@@ -2,6 +2,7 @@
 import { makeRng } from './rng.js';
 
 export const GRID_CELLS = 9;
+export const GRID_COLS = 3;
 
 // Cell indices 0..8 chosen by the Seeded_RNG (20.1). Consecutive spawns never
 // repeat the same cell, so each new ghost visibly moves.
@@ -36,14 +37,34 @@ export function banishWin(hits, hauntLevel, practice = false) {
   return hits >= threshold;
 }
 
+// Move focus across the 3x3 Banish grid for Arrow keys, Home, and End.
+// Returns the next cell index 0..8, or -1 if the key is not a grid navigation key.
+export function banishGridMove(currentCell, key) {
+  const cell = Number(currentCell);
+  if (!Number.isInteger(cell) || cell < 0 || cell >= GRID_CELLS) return -1;
+  const row = Math.floor(cell / GRID_COLS);
+  const col = cell % GRID_COLS;
+  switch (key) {
+    case 'ArrowUp': return Math.max(0, row - 1) * GRID_COLS + col;
+    case 'ArrowDown': return Math.min(GRID_COLS - 1, row + 1) * GRID_COLS + col;
+    case 'ArrowLeft': return row * GRID_COLS + Math.max(0, col - 1);
+    case 'ArrowRight': return row * GRID_COLS + Math.min(GRID_COLS - 1, col + 1);
+    case 'Home': return 0;
+    case 'End': return GRID_CELLS - 1;
+    default: return -1;
+  }
+}
+
 // Map bare digit keys 1..9 to cell index 0..8 when single-key shortcuts are enabled.
 export function banishKeyCell(event, { shortcutsOn = true, finished = false } = {}) {
   if (!shortcutsOn || finished || event.ctrlKey || event.metaKey || event.altKey) return -1;
   return /^[1-9]$/.test(event.key) ? Number(event.key) - 1 : -1;
 }
 
-// Banish dialog help copy; omits the 1 to 9 shortcut hint when single-key shortcuts are off.
+// Banish dialog help copy; describes arrow keys and Enter/Space when single-key shortcuts are off.
 export function banishHelpText(target, shortcutsOn = true) {
-  const how = shortcutsOn ? 'Tap each ghost or press its number, 1 to 9.' : 'Tap each ghost.';
+  const how = shortcutsOn
+    ? 'Tap each ghost or press its number, 1 to 9.'
+    : 'Tap each ghost, or move with arrow keys and press Enter or Space.';
   return `${how} Banish ${target} to win.`;
 }
