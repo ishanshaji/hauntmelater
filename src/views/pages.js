@@ -273,6 +273,11 @@ function blockBody(b, only, remindersById, now) {
   return `${check}${renderEditableBlock(b, kind, only)}`;
 }
 
+export function blockRow(block, { only = false, remindersById = null, now = 0 } = {}) {
+  return `<div class="pg-block kind-${esc(block.kind)}${block.checked ? ' is-checked' : ''}" data-block-id="${esc(block.id)}">
+        <div class="pg-body">${blockBody(block, only, remindersById ?? [], now)}</div>${blockControls(block)}</div>`;
+}
+
 function pageEditor(pages, page, reminders, now) {
   const { byId, childrenByParent } = indexPages(pages);
   const blocks = page.blocks ?? [];
@@ -310,8 +315,7 @@ function pageEditor(pages, page, reminders, now) {
         ${page.icon === icon ? 'checked' : ''}><span aria-hidden="true">${esc(icon)}</span><span class="sr-only">${iconName(icon)}</span></label>`).join('')}
     </fieldset>
     <div class="pg-blocks" aria-label="Page blocks" role="group">
-      ${blocks.map((b) => `<div class="pg-block kind-${esc(b.kind)}${b.checked ? ' is-checked' : ''}" data-block-id="${esc(b.id)}">
-        <div class="pg-body">${blockBody(b, only, remindersById, now)}</div>${blockControls(b)}</div>`).join('')}
+      ${blocks.map((b) => blockRow(b, { only, remindersById, now })).join('')}
     </div>
     <button type="button" class="btn small ghosty pg-add" data-action="pg-add-block"><span class="plus" aria-hidden="true">+</span> Add block</button>
     <p class="pg-hint meta">Enter adds a block, Backspace on an empty block removes it, Alt+↑/↓ moves it.</p>
